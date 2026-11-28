@@ -142,6 +142,55 @@ SECURE_SEND_CHECKOUT="$WORK"   bash "$WORK/scripts/validation/secure-send-vm-pha
 
 `fetch` は**Git内部オブジェクトとFETCH_HEAD/shallow管理**に限定して変更する操作であり、アプリのファイル・HEAD・ブランチ・DBは変更しない。phase0自体はNodeが無い場合Python3標準ライブラリのoffline verifierを使用する。上記実行結果が得られるまでは `OFFLINE_MIGRATION_MANIFEST=PASS_PYTHON` を主張しない。
 
+## Phase-2: 実PostgreSQL fixture PASS → Manifest bundle作成（2026-11-28）
+
+ユーザーが実測した `atlib-test-runner` の受入進捗：
+- 認可単体 5/5 PASS、容量管理 18/18 PASS、使い捨てPostgreSQL 17結合 1/1 PASS（合計24/24）。
+- PostgreSQL 17 image `sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf`、Node24 image `sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4`。
+- 確認済み：fixture DBは一時コンテナ、network none、port公開なし、tmpfsのみ。事後確認で当該コンテナ残存なし、Docker Volume数6個で維持、Git CLEAN。
+- 未実施：PR #11の承認済みwrapper 001/002/003/004/006/007/008/009/010 と runtime/read-only ACL の実DB受入。既存実DB・商用Cloud SQL・社内ProductionのMigration適用ではない。
+
+検証VMにホストNode.jsが無いため、`secure-send-vm-manifest-readonly.py --prepare` を追加。既存の `verify-migration-manifest.cjs --prepare` と同じ原本検証・SQL/ledger適用順・1 file単位transaction・5s/60s timeout・対象空DB/role gateを使用し、**DBへ接続せず**新規Bundleディレクトリへ保存する。SQLのGit raw byteを変更しない。既存JS verifier/manifest/SQL原本/Windows検証DBには変更を加えない。
+
+実行の前提：専用worktreeは clean `e4fc5cc3b66d79e9a692b5ac350951e7348ee3d4`、リモートのPR #15 branchがreviewed SHAからfast-forward、ソース8件のGit object取得済。Bundle保存先は `~/atlib-tests/secure-send/approved-bundle-*` の**新規ディレクトリのみ**。
+
+```bash
+set -Eeuo pipefail
+umask 077
+WORK="$HOME/atlib-tests/secure-send/source-phase0-20261128"
+OLD="e4fc5cc3b66d79e9a692b5ac350951e7348ee3d4"
+NEW="8b022d47b1380f188c659297f6da7e894acb0189"
+BRANCH="test/secure-send-commercial-vm-readonly-20261128"
+[[ "$(git -C "$WORK" rev-parse HEAD)" == "$OLD" ]] || { echo "STOP: worktree head"; exit 2; }
+[[ -z "$(git -C "$WORK" status --porcelain)" ]] || { echo "STOP: dirty"; exit 2; }
+
+git -C "$WORK" fetch --no-tags origin "refs/heads/$BRANCH"
+[[ "$(git -C "$WORK" rev-parse FETCH_HEAD)" == "$NEW" ]] || { echo "STOP: unexpected PR head"; exit 2; }
+git -C "$WORK" merge-base --is-ancestor "$OLD" "$NEW" || { echo "STOP: non-fast-forward"; exit 2; }
+git -C "$WORK" switch --detach "$NEW"
+
+BUNDLE="$HOME/atlib-tests/secure-send/approved-bundle-$(date -u +%Y%m%dT%H%M%SZ)-$RANDOM"
+python3 -B "$WORK/scripts/validation/secure-send-vm-manifest-readonly.py" --prepare "$BUNDLE"
+[[ -f "$BUNDLE/apply-approved.sql" ]] || { echo "STOP: bundle missing"; exit 2; }
+[[ "$(find "$BUNDLE" -maxdepth 1 -type f | wc -l)" == 11 ]] || { echo "STOP: file count"; exit 2; }
+python3 -B - "$BUNDLE" <<'PY'
+import json, pathlib, sys, hashlib
+folder=pathlib.Path(sys.argv[1])
+manifest=json.loads((folder/"manifest.json").read_text(encoding="utf-8"))
+for item in manifest["entries"]+[manifest["acl"]]:
+    raw=(folder/item["ledgerName"]).read_bytes()
+    assert len(raw)==item["bytes"] and hashlib.sha256(raw).hexdigest()==item["sha256"]
+text=(folder/"apply-approved.sql").read_text(encoding="utf-8")
+dollar=chr(36)*2
+assert "DO "+dollar+" BEGIN" in text and "END "+dollar+";" in text
+assert text.count("\\ir ")==9
+assert "EMPTY_DATABASE_REQUIRED" in text and "WRONG_TARGET" in text
+print("SECURE_SEND_APPROVED_BUNDLE=PASS_OFFLINE")
+PY
+```
+
+この工程で `BUNDLE_PREPARED_OFFLINE`、`SECURE_SEND_APPROVED_BUNDLE=PASS_OFFLINE` が得られても、**DB接続・migration/ACL適用・復旧実証・公開Goを意味しない**。次に完全隔離の新規tmpfs PostgreSQLで対象DB・3ロールbootstrap→空状態照合→復旧方針確認→bundle適用→ledger9/ACL/制約受入を別Gateで行う。Windowsで保全済みの旧検証DBを転用しない。
+
 ## Phase-0判定
 
 | 確認 | 合格条件 |
