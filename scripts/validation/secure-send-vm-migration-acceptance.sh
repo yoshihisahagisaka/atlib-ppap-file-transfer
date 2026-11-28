@@ -158,5 +158,63 @@ THEN 'PASS' ELSE 'FAIL' END;")"
 [[ "$acl" == PASS ]] || stop ACL_CHECK_FAILED
 echo 'RUNTIME_READONLY_ACL_AND_APPEND_ONLY=PASS'
 
+# Phase-4: Connect as actual restricted DB roles over the isolated
+# PostgreSQL local socket (tmpfs cluster, network none, no host ports).
+# All denied probes target this newly created disposable database only.
+role_query() {
+  local role="$1" sql="$2"
+  sudo -n docker exec "$PG_NAME" psql -X -A -t -q -v ON_ERROR_STOP=1 \
+    -U "$role" -d "$DB" -c "$sql"
+}
+expect_denied() {
+  local label="$1" role="$2" expected_codes="$3" sql="$4"
+  local output code found=0
+  if output="$(sudo -n docker exec "$PG_NAME" psql -X -A -t -q \
+    -v ON_ERROR_STOP=1 -v VERBOSITY=verbose \
+    -U "$role" -d "$DB" -c "$sql" 2>&1)"; then
+    stop "UNAUTHORIZED_SQL_SUCCEEDED:$label"
+  fi
+  # A failed connection or malformed SQL is NOT proof of an ACL denial.
+  for code in $expected_codes; do
+    if printf '%s\n' "$output" | grep -Eq "(^|[^0-9])${code}([^0-9]|$)"; then
+      found=1
+      break
+    fi
+  done
+  [[ "$found" == 1 ]] || stop "SQL_DENIED_FOR_WRONG_REASON:$label"
+  echo "DENIED_EXPECTED=$label"
+}
+[[ "$(role_query send_runtime 'SELECT current_user')" == "send_runtime" ]] || stop RUNTIME_IDENTITY
+[[ "$(role_query send_readonly 'SELECT current_user')" == "send_readonly" ]] || stop READONLY_IDENTITY
+[[ "$(role_query send_runtime 'SELECT count(*) FROM public.organizations')" == 0 ]] || stop RUNTIME_READ
+[[ "$(role_query send_readonly 'SELECT count(*) FROM public.transfers')" == 0 ]] || stop READONLY_READ
+[[ "$(role_query send_readonly 'SELECT count(*) FROM public.schema_migrations')" == 9 ]] || stop READONLY_LEDGER_READ
+[[ "$(role_query send_readonly 'SHOW default_transaction_read_only')" == on ]] || stop READONLY_SETTING
+# Runtime may update only the approved status column; no rows modified.
+role_query send_runtime 'BEGIN; UPDATE public.organizations SET status=status WHERE false; ROLLBACK;' >/dev/null || stop RUNTIME_APPROVED_STATUS_UPDATE
+# Runtime may append audit rows; test transaction is rolled back.
+role_query send_runtime "BEGIN; INSERT INTO public.audit_logs(event,actor) VALUES('acl_probe','synthetic'); ROLLBACK;" >/dev/null || stop RUNTIME_AUDIT_APPEND
+echo 'REAL_DB_ROLE_ALLOWED_OPERATIONS=PASS'
+
+expect_denied runtime_ledger_read send_runtime '42501' \
+  'SELECT filename FROM public.schema_migrations'
+expect_denied runtime_schema_create send_runtime '42501' \
+  'BEGIN; CREATE TABLE public.ss_acl_forbidden(id integer); ROLLBACK;'
+expect_denied runtime_audit_update send_runtime '42501' \
+  'BEGIN; UPDATE public.audit_logs SET actor=actor WHERE false; ROLLBACK;'
+expect_denied runtime_history_update send_runtime '42501' \
+  'BEGIN; UPDATE public.send_usage_events SET payload=payload WHERE false; ROLLBACK;'
+expect_denied runtime_history_delete send_runtime '42501' \
+  'BEGIN; DELETE FROM public.send_download_observations WHERE false; ROLLBACK;'
+expect_denied runtime_plan_insert send_runtime '42501' \
+  "BEGIN; INSERT INTO public.plan_versions(plan_id,version,sender_limit) VALUES('forbidden','1',1); ROLLBACK;"
+expect_denied runtime_membership_role_change send_runtime '42501' \
+  "BEGIN; UPDATE public.memberships SET role='admin' WHERE false; ROLLBACK;"
+expect_denied readonly_insert send_readonly '42501 25006' \
+  "BEGIN; INSERT INTO public.organizations(name,status) VALUES('forbidden','active'); ROLLBACK;"
+expect_denied readonly_schema_create send_readonly '42501 25006' \
+  'BEGIN; CREATE TABLE public.ss_readonly_forbidden(id integer); ROLLBACK;'
+echo 'REAL_DB_ROLE_DENIED_OPERATIONS=PASS'
+
 [[ -z "$(git -C "$WORK" status --porcelain)" ]] || stop SOURCE_MODIFIED
 echo 'SECURE_SEND_MIGRATION_ACCEPTANCE=PASS_DISPOSABLE_ONLY'
