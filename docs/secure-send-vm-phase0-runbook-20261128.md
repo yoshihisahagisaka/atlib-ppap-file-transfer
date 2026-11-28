@@ -253,6 +253,19 @@ PY
 - 新コードはDraft PR #15内の `scripts/validation/secure-send-vm-migration-acceptance.sh` に限る。正常なら従来のPhase-3 PASSと追加の `REAL_DB_ROLE_ALLOWED_OPERATIONS=PASS`、`REAL_DB_ROLE_DENIED_OPERATIONS=PASS` を得る。
 - **本項記録時点ではPhase-4のVM実測は未取得。** 拒否試験が未期待理由で失敗した場合も即STOP、元SQLやACLを理由なく書き換えない。
 
+## Phase-5｜商用HTTP・SSO・OTP・監査CSVのローカル契約試験（2026-11-28）
+
+**前提実測**：Phase-4 `eb52d8a1b9074563176763c7dbf43a0acef75211` は実DBロールの許可操作PASS、禁止操作9/9 SQLSTATE拒否PASS、認可/容量/PG fixture24/24 PASS、Migration9件/ACL/cleanup PASS。ただし商用Cloud SQL/本番/実外部連携の受入ではない。
+
+新スクリプト：`scripts/validation/secure-send-vm-http-contract-test.sh`。
+- `atlib-test-runner`の検証専用clean worktreeをベースに、`git archive`でGit追跡ファイルの`src/test/scripts/package*.json/tsconfig`だけを`~/atlib-tests/secure-send/http-contract-*/workspace`へコピーする。元worktreeは不変。
+- 新scratchはプライベート。前段で実測した既存`~/atlib-test/atlib-ppap-file-transfer/node_modules`を**読み取り専用**、lockfile一致のときだけ利用する。npm install、ネットワーク経由package取得なし。
+- 既存Node24 image `sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4` にpinし、`--network none --read-only --cap-drop ALL --security-opt no-new-privileges --user uid:gid`で一時コンテナ起動。
+- ビルド出力は一時scratchに限る。対象：`node ./node_modules/typescript/bin/tsc -p tsconfig.json`、`node --test test/commercialConnection.test.cjs test/historyExport.test.cjs`。ローカルloopback HTTPと模擬OIDC/JWT/容量/OTP/GCS/監査CSVを検証する。
+- 実サービスには接続しない（本物のGoogle/Microsoft、Cloud SQL、GCS、SMTP、ClamAV、DNS、ブラウザは未実施）。テスト内のSKIPを成功数に含めない。
+- 出力：`http-test-output.txt`と`COMMERCIAL_HTTP_CONTRACT_LOCAL=PASS`。失敗時のscratchを勝手に削除しない。Dockerコンテナは`--rm`、既存Volume6件保持を検証。
+- **2026-11-28時点でVM実測未取得**。外部公開No-Goのまま。
+
 ## Phase-0判定
 
 | 確認 | 合格条件 |
