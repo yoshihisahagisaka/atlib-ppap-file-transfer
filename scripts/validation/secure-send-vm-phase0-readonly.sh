@@ -52,13 +52,23 @@ if command -v node >/dev/null 2>&1; then
   report "NODE_VERSION=$(node --version)"
   if (cd "$REPO" && env -i PATH="$PATH" HOME="$HOME" \
     node scripts/validation/verify-migration-manifest.cjs > "$OUT/manifest.txt" 2>&1); then
-    report "OFFLINE_MIGRATION_MANIFEST=PASS"
+    report "OFFLINE_MIGRATION_MANIFEST=PASS_NODE"
   else
     report "OFFLINE_MIGRATION_MANIFEST=STOP"
     exit 2
   fi
+elif command -v python3 >/dev/null 2>&1; then
+  report "NODE=UNAVAILABLE_PYTHON_FALLBACK"
+  report "PYTHON_VERSION=$(python3 --version)"
+  if (cd "$REPO" && env -i PATH="$PATH" HOME="$HOME" \
+    python3 scripts/validation/secure-send-vm-manifest-readonly.py > "$OUT/manifest.txt" 2>&1); then
+    report "OFFLINE_MIGRATION_MANIFEST=PASS_PYTHON"
+  else
+    report "OFFLINE_MIGRATION_MANIFEST=STOP_PYTHON"
+    exit 2
+  fi
 else
-  report "OFFLINE_MIGRATION_MANIFEST=STOP_NODE_UNAVAILABLE"
+  report "OFFLINE_MIGRATION_MANIFEST=STOP_NO_NODE_OR_PYTHON"
   exit 2
 fi
 
