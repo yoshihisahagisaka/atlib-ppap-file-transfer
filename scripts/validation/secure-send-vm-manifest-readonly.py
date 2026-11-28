@@ -53,6 +53,77 @@ def show_git(root, commit, path):
     return process.stdout
 
 
+
+def prepare_bundle(root, manifest):
+    """Prepare a new private offline-only bundle, preserving approved SQL bytes."""
+    if len(sys.argv) != 3 or sys.argv[1] != "--prepare":
+        fail("INVALID_ARGUMENTS")
+    target = pathlib.Path(sys.argv[2])
+    approved_root = pathlib.Path.home() / "atlib-tests" / "secure-send"
+    if (
+        not target.is_absolute()
+        or not target.name.startswith("approved-bundle-")
+        or target.parent.resolve() != approved_root.resolve()
+        or not approved_root.is_dir()
+        or approved_root.is_symlink()
+        or target.exists()
+        or target.is_symlink()
+    ):
+        fail("UNSAFE_BUNDLE_DESTINATION")
+
+    entries = manifest["entries"]
+    acl = manifest["acl"]
+    original_bytes = [
+        (e["ledgerName"], show_git(root, manifest["sourceCommit"], e["path"]))
+        for e in entries
+    ]
+    for e, (name, data) in zip(entries, original_bytes):
+        if len(data) != e["bytes"] or sha256(data) != e["sha256"] or git_blob_sha1(data) != e["gitBlob"]:
+            fail("GIT_SOURCE_CHANGED_BEFORE_PREPARE")
+    acl_bytes = read_relative(root, acl["path"]).replace(b"\r\n", b"\n")
+    if len(acl_bytes) != acl["bytes"] or sha256(acl_bytes) != acl["sha256"]:
+        fail("ACL_CHANGED_BEFORE_PREPARE")
+
+    # Preserve approved JS wrapper's checks, per-file transaction and ledger.
+    statements = [
+        r"\set ON_ERROR_STOP on",
+        "DO $ BEGIN",
+        "IF current_database()<>'send_commercial_usage_test' OR current_user<>'send_migrator' THEN RAISE EXCEPTION 'WRONG_TARGET'; END IF;",
+        "IF EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','S','f')) THEN RAISE EXCEPTION 'EMPTY_DATABASE_REQUIRED'; END IF;",
+        "END $;",
+        "BEGIN;",
+        "SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='60s';",
+        "CREATE TABLE public.schema_migrations(filename TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL DEFAULT now());",
+        "COMMIT;",
+    ]
+    for entry in entries + [acl]:
+        name = entry["ledgerName"]
+        statements.extend([
+            "BEGIN;",
+            "SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='60s'; SET LOCAL search_path=public,pg_catalog;",
+            r"\ir " + name,
+            "INSERT INTO public.schema_migrations(filename) VALUES ('" + name + "');",
+            "COMMIT;",
+        ])
+
+    target.mkdir(mode=0o700)
+    for name, data in original_bytes + [(acl["ledgerName"], acl_bytes)]:
+        write_private(target / name, data)
+    write_private(target / "apply-approved.sql", ("\n".join(statements) + "\n").encode("utf-8"))
+    write_private(target / "manifest.json", (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    print(json.dumps({
+        "status": "BUNDLE_PREPARED_OFFLINE", "files": 9, "ledgerExpected": 9,
+        "databaseConnected": False, "migrationExecuted": False
+    }))
+
+
+def write_private(path, data):
+    with path.open("xb") as output:
+        output.write(data)
+    path.chmod(0o600)
+
+
+
 def main():
     root = pathlib.Path(__file__).resolve().parents[2]
     manifest_path = root / "docs" / "secure-send-validation-migration-manifest-20261018.json"
@@ -102,6 +173,9 @@ def main():
     acl_bytes = read_relative(root, acl_path).replace(b"\r\n", b"\n")
     if len(acl_bytes) != acl.get("bytes") or sha256(acl_bytes) != acl.get("sha256"):
         fail("ACL_HASH_MISMATCH")
+    if len(sys.argv) > 1:
+        prepare_bundle(root, manifest)
+        return
     print(
         json.dumps(
             {
