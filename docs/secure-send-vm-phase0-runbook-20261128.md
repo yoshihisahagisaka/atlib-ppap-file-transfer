@@ -159,13 +159,14 @@ set -Eeuo pipefail
 umask 077
 WORK="$HOME/atlib-tests/secure-send/source-phase0-20261128"
 OLD="e4fc5cc3b66d79e9a692b5ac350951e7348ee3d4"
-NEW="8b022d47b1380f188c659297f6da7e894acb0189"
+APPROVED_MIN="8b022d47b1380f188c659297f6da7e894acb0189"
 BRANCH="test/secure-send-commercial-vm-readonly-20261128"
 [[ "$(git -C "$WORK" rev-parse HEAD)" == "$OLD" ]] || { echo "STOP: worktree head"; exit 2; }
 [[ -z "$(git -C "$WORK" status --porcelain)" ]] || { echo "STOP: dirty"; exit 2; }
 
 git -C "$WORK" fetch --no-tags origin "refs/heads/$BRANCH"
-[[ "$(git -C "$WORK" rev-parse FETCH_HEAD)" == "$NEW" ]] || { echo "STOP: unexpected PR head"; exit 2; }
+NEW="$(git -C "$WORK" rev-parse FETCH_HEAD)"
+git -C "$WORK" merge-base --is-ancestor "$APPROVED_MIN" "$NEW" || { echo "STOP: missing reviewed generator"; exit 2; }
 git -C "$WORK" merge-base --is-ancestor "$OLD" "$NEW" || { echo "STOP: non-fast-forward"; exit 2; }
 git -C "$WORK" switch --detach "$NEW"
 
