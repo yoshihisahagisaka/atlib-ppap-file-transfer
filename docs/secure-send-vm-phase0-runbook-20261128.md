@@ -100,6 +100,48 @@ SECURE_SEND_CHECKOUT="$WORK" \
 
 Python 3が無ければ `OFFLINE_MIGRATION_MANIFEST=STOP_NO_NODE_OR_PYTHON` で停止する。Pythonが利用可能なら `OFFLINE_MIGRATION_MANIFEST=PASS_PYTHON` になる。Nodeの再インストールはPhase-0対象外。GitHub上のRunbook更新だけではVM実測PASSを主張しない。
 
+## 検証VM Shallow Clone不足によるGit原本未取得（2026-11-28 追加）
+
+ユーザー実測：`git rev-parse --is-shallow-repository` = `true`。承認済 `sourceCommit` `67262a28ff7c446237bd16babd2012f43b32750a` のSQL原本8件がすべて `cat-file -e` でMISSING、通常環境と `env -i` の両方で参照FAIL。原因は**Git commit/tree/blob がVMのshallow checkoutに未収録**であり、SQLのhash不一致ではない。
+
+GitHubで既存PR #10のhead branch `docs/secure-send-local-db-setup-20261018` がちょうど上記 SHA を指すと再確認。承認済SQL/manifestは書き換えない。
+
+### 最小の復旧操作
+
+**VMの既存専用worktreeで実行する**。最初にリモートの指定branchが承認コミットを指すことを `ls-remote` で照合し、違えばSTOP。必要コミット1本のshallow objectを追加取得する。リポジトリ全体のunshallow/merge/pull/reset/cleanを行わない。
+
+```bash
+set -Eeuo pipefail
+WORK="$HOME/atlib-tests/secure-send/source-phase0-20261128"
+EXPECTED_WORKTREE="e4fc5cc3b66d79e9a692b5ac350951e7348ee3d4"
+SOURCE="67262a28ff7c446237bd16babd2012f43b32750a"
+SOURCE_REF="refs/heads/docs/secure-send-local-db-setup-20261018"
+
+[[ "$(git -C "$WORK" rev-parse HEAD)" == "$EXPECTED_WORKTREE" ]] || {
+  echo "STOP: unexpected verification worktree HEAD"; exit 2;
+}
+[[ -z "$(git -C "$WORK" status --porcelain)" ]] || {
+  echo "STOP: worktree dirty"; exit 2;
+}
+
+REMOTE_SHA="$(git -C "$WORK" ls-remote origin "$SOURCE_REF" | awk '{print $1}')"
+[[ "$REMOTE_SHA" == "$SOURCE" ]] || {
+  echo "STOP: source branch ref moved or missing"; exit 2;
+}
+
+git -C "$WORK" fetch --no-tags --depth=1 origin "$SOURCE_REF"
+git -C "$WORK" cat-file -e "$SOURCE^{commit}"
+
+# SQL原本が過去commitに収録されたことを確認。stdoutにSQLを出さない。
+for file in   migrations/001_init.sql   migrations/002_transfer_groups.sql   migrations/003_sender_name.sql   migrations/004_group_download.sql   migrations/006_recipient_cc.sql   docs/tenant-foundation-schema.draft.sql   docs/commercial-transfer-connection-schema.draft.sql   docs/commercial-usage-schema.draft.sql; do
+  git -C "$WORK" cat-file -e "$SOURCE:$file" || exit 2
+done
+
+SECURE_SEND_CHECKOUT="$WORK"   bash "$WORK/scripts/validation/secure-send-vm-phase0-readonly.sh"
+```
+
+`fetch` は**Git内部オブジェクトとFETCH_HEAD/shallow管理**に限定して変更する操作であり、アプリのファイル・HEAD・ブランチ・DBは変更しない。phase0自体はNodeが無い場合Python3標準ライブラリのoffline verifierを使用する。上記実行結果が得られるまでは `OFFLINE_MIGRATION_MANIFEST=PASS_PYTHON` を主張しない。
+
 ## Phase-0判定
 
 | 確認 | 合格条件 |
