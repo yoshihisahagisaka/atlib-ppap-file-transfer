@@ -266,6 +266,18 @@ PY
 - 出力：`http-test-output.txt`と`COMMERCIAL_HTTP_CONTRACT_LOCAL=PASS`。失敗時のscratchを勝手に削除しない。Dockerコンテナは`--rm`、既存Volume6件保持を検証。
 - **2026-11-28時点でVM実測未取得**。外部公開No-Goのまま。
 
+## Phase-5実測PASS → Phase-6実DB商用API/監査CSV（2026-11-28）
+
+**Phase-5 VM実測**：コミット`96083f34bc44441113b2e00388105473f1d2a9e8`にて `COMMERCIAL_TYPESCRIPT_BUILD=PASS`、33件中 **26 PASS / 0 FAIL / 7 SKIP**。 `COMMERCIAL_HTTP_CONTRACT_LOCAL=PASS`、`SECURE_SEND_PHASE5=PASS`。証跡 `~/atlib-tests/secure-send/http-contract-20261128T114109Z-gjmJXX/http-test-output.txt`。累計50件PASS。7 SKIPの実外部連携は引き続き未検証。
+
+**Phase-6目的**：既存`test/commercialUsage.postgres.test.cjs`の実DB fixture、Phase-3/4のDDL・ACL試験を繰り返しても、**正式Migration上の制限付きruntimeロールを通るアプリSQL＋権限競合**が直接証明されていないため、独立の小さい受入試験を追加する。既存テストファイルをSKIPからPASSへ無理に変更しない。
+
+追加コード：
+- `test/commercialRealDbValidation.test.cjs`：正式public schemaと3ロール、合成した2社・同一メール利用者・To/CC/transferを用い、複合tenant FK、実runtime所属解決、監査履歴CSV越境除外、PostgreSQL実行計画、管理者権限降格の同時実行を4項目で検査。
+- `scripts/validation/secure-send-vm-real-pg-api-test.sh`：ユーザーVM専用、承認Bundle `~/atlib-tests/secure-send/approved-bundle-20261128T105750Z-20540` と固定imageを検証。未使用の一時PG17（tmpfs・network none・host portなし、既存Volume不使用）へPR #11初期化／Migration適用。そのPG namespaceだけを共有するNode24コンテナ内で、Git archive新規scratch＋既存readonly依存でTypeScript buildと4試験を実施。DBを使うNodeへの接続URIは**127.0.0.1:5432 + 固定使い捨てDB名**、本番URLを受け付けない。
+- 完了時は `REAL_PG_TENANT_CSV_QUERY_PLAN=PASS`、`REAL_PG_ROLE_DEMOTION_RECHECK=PASS`、`SECURE_SEND_REAL_PG_APP_RUNTIME=PASS` およびNode testの実PASS件数を確認。失敗時は新規PGコンテナだけをstopし、プライベートscratchログを維持。既存Worktree、Docker Volume6件、商用Cloud SQL、社内Send、DNS、Productionには触れない。
+- **現段階はGitHubコード準備のみ。Phase-6実VM結果は未取得**。実クラウドGCS/SMTP/Google/Microsoft/ClamAV/公開E2Eについては追加試験が必要。
+
 ## Phase-0判定
 
 | 確認 | 合格条件 |
