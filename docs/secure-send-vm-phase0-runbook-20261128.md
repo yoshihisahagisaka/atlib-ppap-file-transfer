@@ -192,6 +192,18 @@ PY
 
 この工程で `BUNDLE_PREPARED_OFFLINE`、`SECURE_SEND_APPROVED_BUNDLE=PASS_OFFLINE` が得られても、**DB接続・migration/ACL適用・復旧実証・公開Goを意味しない**。次に完全隔離の新規tmpfs PostgreSQLで対象DB・3ロールbootstrap→空状態照合→復旧方針確認→bundle適用→ledger9/ACL/制約受入を別Gateで行う。Windowsで保全済みの旧検証DBを転用しない。
 
+## Phase-3｜使い捨てPostgreSQL 17でMigration・ACL受入
+
+- **入力**: Phase-2で実測PASSしたBundle `$HOME/atlib-tests/secure-send/approved-bundle-20261128T105750Z-20540`。
+- **実行**: `scripts/validation/secure-send-vm-migration-acceptance.sh <上記Bundle絶対パス>`。
+- **対象**: 現在のLinux検証VMだけに新規作成する`ssend-migration-accept-*`コンテナ。PostgreSQL 17イメージ固定、tmpfsデータ領域、コンテナ外へのport公開なし・network none・永続Docker volume未使用、`--rm`で後片付け。常設DB・WindowsのPR #11検証DB・Cloud SQL・Productionは一切対象にしない。
+- **Gate**: Git HEADが承認済みb80d6eaの子孫・clean、専用Bundleの原本9ファイル hash/bytes、wrapper構造、既存Docker Volume6件、他の同名試験コンテナなし。
+- **確認順序**: 公式bootstrap（send_migrator/runtime/readonlyおよび専用空DB）→非管理ロールの制限照合→空DB dump/list → 同一使い捨てcluster内の**別DB**への復元確認 → `apply-approved.sql` の対象DB/role/empty gateとfile別SQLを順次実行 → ledger 9件、public table 17件、runtime/readonly ACL、append-only trigger2件を照合。
+- **復旧範囲**: 同じ使い捨てclusterの別DBへの空DB復元は、**別clusterへの災害復旧実証ではない**。Windows PR #11の別cluster A案PASSとは区別する。
+- **自動cleanup**: 成否にかかわらず当該新規一時コンテナのみstop、他案件のコンテナ・Docker volumeをprune/削除しない。失敗時はSQLSTATE/失敗fileを確認してSTOPし、勝手に元SQLやACLを直さない。
+- **証跡**: `APPROVED_BUNDLE_RECHECK=PASS`、`ISOLATED_PG17_READY=PASS`、`BOOTSTRAP_IDENTITY_EMPTY_DB=PASS`、`RESTORE_TO_SEPARATE_DB_SAME_CLUSTER=PASS`、`MIGRATION_WRAPPER_EXECUTION=PASS`、`MIGRATION_LEDGER_9_TABLES_17=PASS`、`RUNTIME_READONLY_ACL_AND_APPEND_ONLY=PASS`、`SECURE_SEND_MIGRATION_ACCEPTANCE=PASS_DISPOSABLE_ONLY`。
+- **不変条件**: `migrations/runner.ts`実行、商用DBへ適用、コンテナ・永続Volume保全対象への操作、外部接続、本番公開は許可しない。実際のread-only/runtimeロールでの否定SQL、SMTP/SSO/GCS/受信E2Eは後続Gate。
+
 ## Phase-0判定
 
 | 確認 | 合格条件 |
