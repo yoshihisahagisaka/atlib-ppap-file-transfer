@@ -62,6 +62,44 @@ SECURE_SEND_CHECKOUT="$WORKTREE" \
 
 純粋なローカルテストを実行する場合だけ `SECURE_SEND_RUN_PURE_TESTS=1` を設定。あらかじめインストール済みの `node_modules` を使い、npm install/ciやDB/GCS/SMTPへは接続しない。依存が無い場合はSKIPであり、勝手にインストールしない。
 
+## 検証VM 2026-11-28 初回実測・Node不在からの再開
+
+ユーザー実測:
+- Worktree: `$HOME/atlib-tests/secure-send/source-phase0-20261128`
+- HEAD `7b8b703fd208bb69c9a0b9e97c4ef4ef77874636`、CLEAN
+- `CANONICAL_BASE=PASS`、`SOURCE_FILES=PASS`
+- `OFFLINE_MIGRATION_MANIFEST=STOP_NODE_UNAVAILABLE`。DB接続、manifest検証、Docker検証は未実行。
+- ログ: `$HOME/atlib-tests/secure-send/inventory-20261128T044932Z-LO7lZf/summary.txt`
+- Node.js不在は純粋なNode tests／商用API結合試験の今後の阻害要因だが、オフラインmanifest検証は Python 3標準ライブラリで代替できる。
+
+この結果はソース・manifestの破損やDB不具合を意味しない。復旧のために既存VMを初期化せず、OS package installやDocker image pullを自動実行しない。スクリプトにはPython標準ライブラリの代替 verifier を加えた。
+
+既存worktreeを再利用する場合、**専用worktreeが最初のclean SHAである場合に限って**以下を実行。既存repoや他レーンにtouchしない。
+
+```bash
+set -Eeuo pipefail
+WORK="$HOME/atlib-tests/secure-send/source-phase0-20261128"
+EXPECTED_OLD="7b8b703fd208bb69c9a0b9e97c4ef4ef77874636"
+BRANCH="test/secure-send-commercial-vm-readonly-20261128"
+
+test "$(git -C "$WORK" rev-parse HEAD)" = "$EXPECTED_OLD" || {
+  echo "STOP: unexpected old worktree HEAD"; exit 2;
+}
+test -z "$(git -C "$WORK" status --porcelain)" || {
+  echo "STOP: worktree is dirty"; exit 2;
+}
+git -C "$WORK" fetch --no-tags origin "refs/heads/$BRANCH"
+NEW_HEAD="$(git -C "$WORK" rev-parse FETCH_HEAD)"
+git -C "$WORK" merge-base --is-ancestor "$EXPECTED_OLD" "$NEW_HEAD" || {
+  echo "STOP: not a fast-forward of reviewed Phase-0"; exit 2;
+}
+git -C "$WORK" switch --detach "$NEW_HEAD"
+SECURE_SEND_CHECKOUT="$WORK" \
+  bash "$WORK/scripts/validation/secure-send-vm-phase0-readonly.sh"
+```
+
+Python 3が無ければ `OFFLINE_MIGRATION_MANIFEST=STOP_NO_NODE_OR_PYTHON` で停止する。Pythonが利用可能なら `OFFLINE_MIGRATION_MANIFEST=PASS_PYTHON` になる。Nodeの再インストールはPhase-0対象外。GitHub上のRunbook更新だけではVM実測PASSを主張しない。
+
 ## Phase-0判定
 
 | 確認 | 合格条件 |
