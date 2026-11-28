@@ -87,10 +87,10 @@ def prepare_bundle(root, manifest):
     # Preserve approved JS wrapper's checks, per-file transaction and ledger.
     statements = [
         r"\set ON_ERROR_STOP on",
-        "DO $ BEGIN",
+        ("DO " + chr(36) * 2 + " BEGIN"),
         "IF current_database()<>'send_commercial_usage_test' OR current_user<>'send_migrator' THEN RAISE EXCEPTION 'WRONG_TARGET'; END IF;",
         "IF EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','S','f')) THEN RAISE EXCEPTION 'EMPTY_DATABASE_REQUIRED'; END IF;",
-        "END $;",
+        ("END " + chr(36) * 2 + ";"),
         "BEGIN;",
         "SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='60s';",
         "CREATE TABLE public.schema_migrations(filename TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL DEFAULT now());",
