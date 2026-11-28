@@ -204,6 +204,19 @@ PY
 - **証跡**: `APPROVED_BUNDLE_RECHECK=PASS`、`ISOLATED_PG17_READY=PASS`、`BOOTSTRAP_IDENTITY_EMPTY_DB=PASS`、`RESTORE_TO_SEPARATE_DB_SAME_CLUSTER=PASS`、`MIGRATION_WRAPPER_EXECUTION=PASS`、`MIGRATION_LEDGER_9_TABLES_17=PASS`、`RUNTIME_READONLY_ACL_AND_APPEND_ONLY=PASS`、`SECURE_SEND_MIGRATION_ACCEPTANCE=PASS_DISPOSABLE_ONLY`。
 - **不変条件**: `migrations/runner.ts`実行、商用DBへ適用、コンテナ・永続Volume保全対象への操作、外部接続、本番公開は許可しない。実際のread-only/runtimeロールでの否定SQL、SMTP/SSO/GCS/受信E2Eは後続Gate。
 
+## Phase-3 初回STOPと再開（2026-11-28）
+
+ユーザーVM実測：`07adbd7071a9e2573ecea952b9e7df90abcadeca` のスクリプトで `SCRIPT_SYNTAX=PASS` の後、受入スクリプト内のPython `AssertionError` が発生。失敗は**最初のBundle構造assertの14行目**、実PG起動前。承認済みwrapperは `SET LOCAL lock_timeout='5s'` が**ledger初期作成時1回＋SQL8本とACL1本で9回＝10回**であるのに、スクリプトが9回と誤カウントした。Bundle原本/hash/SQLには変更不要。
+
+修正内容（Draft PR #15）：
+- 受入preflightのtimeout件数を正しい**10**へ修正。 `\\ir` は承認どおり9本。
+- PGコンテナはread-only rootfsなので、存在しない `/source`・`/verified-bundle` mount先へのbind mountを廃止。
+- 新しいPG専用コンテナの`/tmp` tmpfsへ `docker cp` で承認済みBundleと既存bootstrap SQLを転送し、転送後の11 Bundleファイル＋bootstrapのSHA256をホスト側と照合してからSQL実行する。ホスト既存ファイル・Volumeは不変。
+- 初回STOPではDB起動・DDL実行・コンテナ/Volume作成は行われていない。
+- **再実行後のPG17 Migration/ACL受入結果はまだ未取得**。以前の24/24 PASSは独立のunit/fixture E2Eであり、そのまま維持。
+
+再開は既存VMのclean Worktree `07adbd7071a9e2573ecea952b9e7df90abcadeca` を、固定した新しいPR HEADへfast-forwardさせる（別承認なしに元SQL/hashを書き換えない）。同じオフライン検証済みBundleを使用する。実行前に既存Volume6件・残存コンテナ不在・固定イメージを再確認する。
+
 ## Phase-0判定
 
 | 確認 | 合格条件 |
