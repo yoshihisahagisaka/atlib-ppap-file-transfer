@@ -33,7 +33,7 @@ REPO="$HOME/atlib-test/atlib-ppap-file-transfer"
 test -d "$REPO/.git" || git -C "$REPO" rev-parse --show-toplevel
 git -C "$REPO" status --short
 git -C "$REPO" rev-parse HEAD
-git -C "$REPO" remote -v
+git -C "$REPO" remote
 ```
 
 **表示されたremote URLに認証用トークン等が含まれる可能性がある場合、remoteの生出力は共有しない。** この実行手順はVMへのリモート接続権限を持つ利用者が実施する。
