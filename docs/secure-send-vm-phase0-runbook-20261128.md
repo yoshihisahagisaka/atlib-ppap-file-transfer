@@ -229,6 +229,30 @@ PY
 - 既存 `--network none --read-only`、PGDATA tmpfs、固定image digest、独立使い捨てDB/3Role/ACL/ledger、cleanup/Volume6件保持のGateは変更しない。
 - 旧Phase-3試行はDB初期化／Migration／ACL適用前で停止。修正版のVM結果は**未取得**。
 
+## Phase-3実測PASS・Phase-4 実DBロール権限試験（2026-11-28）
+
+**Phase-3 VM実測PASS**（Git HEAD `cd00194f9e4779ce32edff6b9043d7baf0cb9b4d`）：
+- `APPROVED_BUNDLE_RECHECK=PASS`
+- `ISOLATED_PG17_READY=PASS`
+- `MOUNTED_APPROVED_FILES_HASH=PASS`
+- `BOOTSTRAP_IDENTITY_EMPTY_DB=PASS`
+- `RESTORE_TO_SEPARATE_DB_SAME_CLUSTER=PASS`
+- `MIGRATION_WRAPPER_EXECUTION=PASS`
+- `MIGRATION_LEDGER_9_TABLES_17=PASS`
+- `RUNTIME_READONLY_ACL_AND_APPEND_ONLY=PASS`
+- `SECURE_SEND_MIGRATION_ACCEPTANCE=PASS_DISPOSABLE_ONLY`
+- `SECURE_SEND_PHASE3=PASS`
+- コンテナ残存なし・Docker既存Volume6件維持・Git CLEAN。
+
+この成功は**ローカル隔離・使い捨てPostgreSQLだけ**を対象とする。実商用DB/本番migrationではない。同一クラスタ内の別DBへの復元確認をWindows別クラスタ復旧試験と混同しない。
+
+**Phase-4**：新しい一時PostgreSQLを作り直して同じ承認Bundleを適用した直後、**実際のsend_runtime/send_readonlyロールで接続**し、下記を試験する。SQL原本や正式ACLを修正する工程ではない。
+- 許可：両ロールの自分自身のDB identity確認、read-only SELECT、runtimeの許可列 status UPDATE（0行）、監査INSERT（ROLLBACK）、read-onlyのledger SELECT、default_transaction_read_only=on。
+- 禁止：runtimeのledger SELECT・schema CREATE・audit UPDATE・usage history UPDATE/DELETE・プランINSERT・membershipロール変更、readonlyのINSERT・CREATE。失敗だけでPASSにせず `VERBOSITY=verbose` のSQLSTATE `42501`（readonlyは `25006` も許容）を照合する。
+- 既存テストBundle `~/atlib-tests/secure-send/approved-bundle-20261128T105750Z-20540` のみ使用。公式PG17 image固定、`--network none`、tmpfs、`--rm`、ホストポートなし、既存Volume不使用、Git clean Gateを維持する。
+- 新コードはDraft PR #15内の `scripts/validation/secure-send-vm-migration-acceptance.sh` に限る。正常なら従来のPhase-3 PASSと追加の `REAL_DB_ROLE_ALLOWED_OPERATIONS=PASS`、`REAL_DB_ROLE_DENIED_OPERATIONS=PASS` を得る。
+- **本項記録時点ではPhase-4のVM実測は未取得。** 拒否試験が未期待理由で失敗した場合も即STOP、元SQLやACLを理由なく書き換えない。
+
 ## Phase-0判定
 
 | 確認 | 合格条件 |
