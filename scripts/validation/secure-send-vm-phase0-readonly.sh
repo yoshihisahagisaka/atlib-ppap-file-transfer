@@ -58,7 +58,8 @@ if command -v node >/dev/null 2>&1; then
     exit 2
   fi
 else
-  report "OFFLINE_MIGRATION_MANIFEST=SKIP_NODE_UNAVAILABLE"
+  report "OFFLINE_MIGRATION_MANIFEST=STOP_NODE_UNAVAILABLE"
+  exit 2
 fi
 
 # Opt-in only: pure in-memory tests, with cloud and DB credentials stripped.
