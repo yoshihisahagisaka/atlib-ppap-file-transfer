@@ -27,7 +27,9 @@ def read_relative(root, relpath):
     if path.is_absolute() or ".." in path.parts or not path.parts:
         fail("INVALID_PATH")
     candidate = root.joinpath(*path.parts)
-    if not candidate.resolve().is_relative_to(root.resolve()):
+    try:
+        candidate.resolve().relative_to(root.resolve())
+    except ValueError:
         fail("PATH_ESCAPE")
     try:
         return candidate.read_bytes()
