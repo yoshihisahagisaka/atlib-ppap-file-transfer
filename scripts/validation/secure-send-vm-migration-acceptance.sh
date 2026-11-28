@@ -70,6 +70,7 @@ sudo -n docker run -d --rm --pull never \
   --tmpfs /var/lib/postgresql/data:rw,uid=999,gid=999,mode=0700,size=512m \
   --tmpfs /var/run/postgresql:rw,uid=999,gid=999,mode=0775,size=16m \
   --tmpfs /tmp:rw,nosuid,nodev,size=32m \
+  --mount "type=bind,src=$BUNDLE,dst=/mnt,readonly" \
   --env POSTGRES_USER=send_bootstrap \
   --env POSTGRES_DB=postgres \
   --env POSTGRES_HOST_AUTH_METHOD=trust \
@@ -83,28 +84,26 @@ done
 [[ "$READY" == 1 ]] || stop ISOLATED_PG_NOT_READY
 echo 'ISOLATED_PG17_READY=PASS'
 
-# Container root filesystem is read-only; a new bind-mount destination cannot be
-# created in it. Copy only the approved, verified files to the fresh /tmp tmpfs.
-# No host bind mounts, existing Docker volumes or permanent storage are involved.
-sudo -n docker exec "$PG_NAME" test ! -e /tmp/verified-bundle
-sudo -n docker exec "$PG_NAME" test ! -e /tmp/secure-send-bootstrap.sql
-sudo -n docker cp "$BUNDLE" "$PG_NAME:/tmp/verified-bundle"
-sudo -n docker cp "$WORK/docs/secure-send-local-db-bootstrap.sql"   "$PG_NAME:/tmp/secure-send-bootstrap.sql"
-
-for file in 001_init.sql 002_transfer_groups.sql 003_sender_name.sql   004_group_download.sql 006_recipient_cc.sql 007_tenant_foundation.sql   008_commercial_transfer_connection.sql 009_commercial_usage.sql   010_validation_runtime_acl.sql apply-approved.sql manifest.json; do
+# Docker cp cannot write into a container marked read-only even when /tmp is
+# a writable tmpfs. Mount the existing private bundle read-only at /mnt,
+# an existing Debian directory; no new rootfs mountpoints, volumes or ports.
+# Confirm every mounted byte still matches the already-verified host bundle.
+for file in 001_init.sql 002_transfer_groups.sql 003_sender_name.sql \
+  004_group_download.sql 006_recipient_cc.sql 007_tenant_foundation.sql \
+  008_commercial_transfer_connection.sql 009_commercial_usage.sql \
+  010_validation_runtime_acl.sql apply-approved.sql manifest.json; do
   host_hash="$(sha256sum "$BUNDLE/$file" | awk '{print $1}')"
-  copied_hash="$(sudo -n docker exec "$PG_NAME" sha256sum "/tmp/verified-bundle/$file" | awk '{print $1}')"
-  [[ "$host_hash" == "$copied_hash" ]] || stop "COPIED_FILE_HASH_MISMATCH:$file"
+  mounted_hash="$(sudo -n docker exec "$PG_NAME" sha256sum "/mnt/$file" | awk '{print $1}')"
+  [[ "$host_hash" == "$mounted_hash" ]] || stop "MOUNTED_FILE_HASH_MISMATCH:$file"
 done
-bootstrap_host_hash="$(sha256sum "$WORK/docs/secure-send-local-db-bootstrap.sql" | awk '{print $1}')"
-bootstrap_copied_hash="$(sudo -n docker exec "$PG_NAME" sha256sum /tmp/secure-send-bootstrap.sql | awk '{print $1}')"
-[[ "$bootstrap_host_hash" == "$bootstrap_copied_hash" ]] || stop BOOTSTRAP_COPY_HASH_MISMATCH
-echo 'COPIED_APPROVED_FILES_HASH=PASS'
+echo 'MOUNTED_APPROVED_FILES_HASH=PASS'
 
+# Bootstrap is streamed directly to psql stdin (not copied onto rootfs).
+# SQL is the unchanged PR #11 approved bootstrap file in the clean worktree.
 # Approved role/DB bootstrap in the newly created disposable cluster only.
-sudo -n docker exec "$PG_NAME" psql -X -q -v ON_ERROR_STOP=1 \
+sudo -n docker exec -i "$PG_NAME" psql -X -q -v ON_ERROR_STOP=1 \
   -v send_db="$DB" -U send_bootstrap -d postgres \
-  -f /tmp/secure-send-bootstrap.sql
+  -f - < "$WORK/docs/secure-send-local-db-bootstrap.sql"
 
 empty="$(sudo -n docker exec "$PG_NAME" psql -X -Atq -U send_migrator -d "$DB" -c \
   "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r'")"
@@ -128,7 +127,7 @@ restored="$(sudo -n docker exec "$PG_NAME" psql -X -Atq -U send_bootstrap -d "$R
 echo 'RESTORE_TO_SEPARATE_DB_SAME_CLUSTER=PASS'
 
 sudo -n docker exec "$PG_NAME" psql -X -q -v ON_ERROR_STOP=1 \
-  -U send_migrator -d "$DB" -f /tmp/verified-bundle/apply-approved.sql
+  -U send_migrator -d "$DB" -f /mnt/apply-approved.sql
 echo 'MIGRATION_WRAPPER_EXECUTION=PASS'
 
 expected_ledger="$(printf '%s\n' 001_init.sql 002_transfer_groups.sql 003_sender_name.sql 004_group_download.sql 006_recipient_cc.sql 007_tenant_foundation.sql 008_commercial_transfer_connection.sql 009_commercial_usage.sql 010_validation_runtime_acl.sql)"
