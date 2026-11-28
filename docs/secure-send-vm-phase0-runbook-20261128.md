@@ -217,6 +217,18 @@ PY
 
 再開は既存VMのclean Worktree `07adbd7071a9e2573ecea952b9e7df90abcadeca` を、固定した新しいPR HEADへfast-forwardさせる（別承認なしに元SQL/hashを書き換えない）。同じオフライン検証済みBundleを使用する。実行前に既存Volume6件・残存コンテナ不在・固定イメージを再確認する。
 
+## Phase-3 2回目STOPとread-only mount修正（2026-11-28）
+
+ユーザー実測: `fa302934296d12337ac52fddc34a46ff86f28fd1` をVMで実行。`APPROVED_BUNDLE_RECHECK=PASS`、`ISOLATED_PG17_READY=PASS` の後で `docker cp` により `container rootfs is marked read-only`。これは**Docker cpがread-only rootfsへのファイル書込みを拒否したもの**であり、bootstrap/migration/ACLのSQL実行に到達していない。
+
+対処：`scripts/validation/secure-send-vm-migration-acceptance.sh` のみ次の最小差分。
+- `docker cp` を撤廃。
+- Git・manifestで検証済みの既存Bundleを、公式PGイメージ内の既存ディレクトリ `/mnt` へread-only bind-mount。新規Docker Volumeは作らない。
+- DB初期化SQL原本は `docker exec -i ... psql -f - < .../secure-send-local-db-bootstrap.sql` で標準入力から実行する（ファイルコピー不要）。
+- Bundle11ファイルをコンテナからsha256sumで読み、ホスト側と全件一致後に `psql -f /mnt/apply-approved.sql` を実行。wrapperの `\\ir` 相対参照は `/mnt` の9本のSQLを対象とする。
+- 既存 `--network none --read-only`、PGDATA tmpfs、固定image digest、独立使い捨てDB/3Role/ACL/ledger、cleanup/Volume6件保持のGateは変更しない。
+- 旧Phase-3試行はDB初期化／Migration／ACL適用前で停止。修正版のVM結果は**未取得**。
+
 ## Phase-0判定
 
 | 確認 | 合格条件 |
