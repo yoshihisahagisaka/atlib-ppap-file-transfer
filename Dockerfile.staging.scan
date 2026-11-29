@@ -1,5 +1,5 @@
 # Secure Send commercial Staging scanner. Not an approval for Production.
-FROM node:24-bookworm-slim AS builder
+FROM node:24-trixie-slim AS builder
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -8,7 +8,7 @@ COPY src ./src
 RUN npm run build
 RUN npm prune --omit=dev --no-audit --no-fund
 
-FROM node:24-bookworm-slim
+FROM node:24-trixie-slim
 ENV NODE_ENV=production
 WORKDIR /app
 RUN apt-get update \
@@ -16,6 +16,13 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && freshclam \
     && find /var/lib/clamav -maxdepth 1 -type f \( -name '*.cvd' -o -name '*.cld' \) | grep -q .
+RUN if dpkg-query -W -f='${Version}' libcurl4t64 >/tmp/ss-curl-version 2>/dev/null; then \
+      dpkg --compare-versions "$(cat /tmp/ss-curl-version)" ge 8.14.1-2+deb13u7; \
+    fi \
+    && rm -f /tmp/ss-curl-version
+# Node.js application does not invoke npm in the runtime image.
+RUN rm -rf /usr/local/lib/node_modules/npm \
+    && rm -f /usr/local/bin/npm /usr/local/bin/npx
 COPY --from=builder --chown=clamav:clamav /app/package.json ./package.json
 COPY --from=builder --chown=clamav:clamav /app/node_modules ./node_modules
 COPY --from=builder --chown=clamav:clamav /app/dist ./dist
