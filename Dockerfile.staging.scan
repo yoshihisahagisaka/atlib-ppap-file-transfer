@@ -1,4 +1,6 @@
-# Secure Send commercial Staging scanner. Not an approval for Production.
+# Secure Send commercial Staging scanner candidate.
+# Official ClamAV 1.4.7 binary+signature image; no sid/forky .deb mixed into Debian 13.
+# Docker Hub multi-platform index pinned from the official clamav/clamav-debian release.
 FROM node:24-trixie-slim AS builder
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -8,26 +10,35 @@ COPY src ./src
 RUN npm run build
 RUN npm prune --omit=dev --no-audit --no-fund
 
-FROM node:24-trixie-slim
+FROM node:24-trixie-slim AS node_runtime
+
+FROM clamav/clamav-debian:1.4.7@sha256:fce5b25d322736e707fcee5bcdeb0a2ea8c2994c28d3b24b10b516bf21846ede
+USER root
 ENV NODE_ENV=production
 WORKDIR /app
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends clamav clamav-freshclam ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
-    && freshclam \
-    && find /var/lib/clamav -maxdepth 1 -type f \( -name '*.cvd' -o -name '*.cld' \) | grep -q .
-RUN if dpkg-query -W -f='${Version}' libcurl4t64 >/tmp/ss-curl-version 2>/dev/null; then \
-      dpkg --compare-versions "$(cat /tmp/ss-curl-version)" ge 8.14.1-2+deb13u7; \
-    fi \
-    && rm -f /tmp/ss-curl-version
-# Node.js application does not invoke npm in the runtime image.
-RUN rm -rf /usr/local/lib/node_modules/npm \
-    && rm -f /usr/local/bin/npm /usr/local/bin/npx
+
+# Copy the Node 24 executable only; keep the ClamAV team’s engine, libraries
+# and signature database intact.
+COPY --from=node_runtime /usr/local/bin/node /usr/local/bin/node
+
+# Fail the build if the ClamAV engine version is not the patched release,
+# or if Node cannot run against the official Debian-based image.
+RUN set -eu; \
+    node --version | grep -E '^v24\\.'; \
+    clamscan --version | grep -E '^ClamAV 1\\.4\\.7([/ ]|$)'; \
+    id clamav; \
+    find /var/lib/clamav -maxdepth 1 -type f \\( -name '*.cvd' -o -name '*.cld' \\) | grep -q .
+
 COPY --from=builder --chown=clamav:clamav /app/package.json ./package.json
 COPY --from=builder --chown=clamav:clamav /app/node_modules ./node_modules
 COPY --from=builder --chown=clamav:clamav /app/dist ./dist
 COPY --chown=clamav:clamav scan-entrypoint.sh ./scan-entrypoint.sh
+
 RUN chmod 0755 ./scan-entrypoint.sh
+
+# The base image healthcheck probes clamd, but this Cloud Run service invokes
+# clamscan on each authenticated request and does not run clamd.
+HEALTHCHECK NONE
 USER clamav
 EXPOSE 8080
 ENTRYPOINT ["./scan-entrypoint.sh"]
