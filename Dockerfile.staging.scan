@@ -24,10 +24,10 @@ COPY --from=node_runtime /usr/local/bin/node /usr/local/bin/node
 # Fail the build if the ClamAV engine version is not the patched release,
 # or if Node cannot run against the official Debian-based image.
 RUN set -eu; \
-    node --version | grep -E '^v24\\.'; \
-    clamscan --version | grep -E '^ClamAV 1\\.4\\.7([/ ]|$)'; \
+    node --version | grep -E '^v24\.'; \
+    clamscan --version | grep -E '^ClamAV 1\.4\.7([/ ]|$)'; \
     id clamav; \
-    find /var/lib/clamav -maxdepth 1 -type f \\( -name '*.cvd' -o -name '*.cld' \\) | grep -q .
+    find /var/lib/clamav -maxdepth 1 -type f \( -name '*.cvd' -o -name '*.cld' \) | grep -q .
 
 COPY --from=builder --chown=clamav:clamav /app/package.json ./package.json
 COPY --from=builder --chown=clamav:clamav /app/node_modules ./node_modules
