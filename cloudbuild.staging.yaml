@@ -1,0 +1,31 @@
+# Build-only: no Cloud Run services, Secret Manager or DNS changes.
+substitutions:
+  _REGION: asia-northeast1
+  _REPOSITORY: secure-send-stg
+  _REV: local
+steps:
+- name: gcr.io/cloud-builders/docker
+  args:
+  - build
+  - --file=Dockerfile.staging.upload
+  - --tag=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/secure-send-upload:${_REV}
+  - .
+- name: gcr.io/cloud-builders/docker
+  args:
+  - build
+  - --file=Dockerfile.staging.download
+  - --tag=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/secure-send-download:${_REV}
+  - .
+- name: gcr.io/cloud-builders/docker
+  args:
+  - build
+  - --file=Dockerfile.staging.scan
+  - --tag=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/secure-send-scan:${_REV}
+  - .
+images:
+- ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/secure-send-upload:${_REV}
+- ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/secure-send-download:${_REV}
+- ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/secure-send-scan:${_REV}
+timeout: 1800s
+options:
+  logging: CLOUD_LOGGING_ONLY
