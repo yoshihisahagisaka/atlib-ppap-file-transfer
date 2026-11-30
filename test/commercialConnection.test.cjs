@@ -199,7 +199,15 @@ test('commercial server composition separates admin/sender roles and blocks the 
  mountCommercialUpload(app,pool,{commercial:()=>({})},audit,{...config,nodeEnv:'development',commercial:{origin:'https://send.test'},sso:{sessionSecret:secret,google:{clientId:'test',clientSecret:'test',redirectUri:'https://send.test/auth/google/callback'}}},logger);
  await http(app,async url=>{
   const headers={cookie:cookie()};
-  assert.equal((await fetch(url+'/api/session',{headers})).status,200);
+  const firstSession=await fetch(url+'/api/session',{headers});
+  assert.equal(firstSession.status,200);
+  const sessionBody=await firstSession.json();
+  assert.match(sessionBody.draftKey,/^[a-f0-9]{64}$/);
+  assert.equal(sessionBody.organizationId,org);
+  assert.equal(sessionBody.canSend,true);
+  const nextSession=await fetch(url+'/api/session',{headers});
+  assert.equal((await nextSession.json()).draftKey,sessionBody.draftKey); // stable for this authorized user/tenant only.
+  assert.doesNotMatch(JSON.stringify(sessionBody),/recipient@example\.invalid/);
   assert.equal((await fetch(url+'/api/audit-logs',{headers})).status,403);
   assert.equal((await fetch(url+'/api/usage',{headers})).status,403);
   assert.equal((await fetch(url+'/api/session',{headers:{...headers,'x-send-organization-id':other}})).status,403);
