@@ -56,7 +56,20 @@ async function main(): Promise<void> {
   app.use('/api/audit-logs', createAuditLogRouter(auditLogRepo));
   }
 
-  app.use(express.static(path.join(__dirname, '../public/upload')));
+  if (config.commercial) {
+    // Commercial identity gate and UI are separate from the existing internal IAP page.
+    const commercialDir=path.join(__dirname, '../public/commercial-upload');
+    app.get('/', (_req,res) => {
+      res.setHeader('Cache-Control','no-store');
+      res.sendFile(path.join(commercialDir,'index.html'));
+    });
+    app.use('/commercial-assets',express.static(commercialDir,{index:false}));
+    app.use('/assets',express.static(path.join(__dirname,'../public/upload/assets'),{index:false}));
+    // Do not expose the legacy global-audit page or sender UI in commercial mode.
+    app.get(['/index.html','/upload.js','/audit.html','/audit.js'], (_req,res) => res.sendStatus(404));
+  } else {
+    app.use(express.static(path.join(__dirname, '../public/upload')));
+  }
 
   app.listen(config.port, () => {
     logger.info(`ppap-file-transfer upload-service listening on :${config.port}`);
