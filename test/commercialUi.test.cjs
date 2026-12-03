@@ -54,6 +54,9 @@ test('commercial content does not use the internal atLIB message, audit viewer o
   assert.match(script, /expiresInDays:\s*7/);
   assert.match(script, /getItem\(draftStorageName\(activeKeyHex\)\)/);
   assert.match(script, /await api\('\/api\/session'\)/);
+  assert.match(script, /function unauthenticated[\s\S]*ui\.to\.value = ''[\s\S]*ui\.cc\.value = ''/);
+  assert.match(script, /function unauthenticated[\s\S]*ui\.history\.replaceChildren\(\)/);
+  assert.match(script, /activeKeyHex = session\.draftKey;[\s\S]*ui\.history\.replaceChildren\(\);[\s\S]*ui\.workspace\.hidden = false/);
 });
 
 test('commercial page is isolated; legacy static view and global audit remain unavailable in commercial mode', () => {

@@ -120,10 +120,21 @@ if (typeof document !== 'undefined') {
   function unauthenticated(message, error) {
     ui.workspace.hidden = true;
     ui.auth.hidden = false;
+    ui.compose.hidden = true;
     activeKeyHex = null;
     saveSerial++;
     ui.draft.value = '';
+    ui.include.checked = true;
+    ui.sender.value = '';
+    ui.to.value = '';
+    ui.cc.value = '';
     ui.files.value = '';
+    ui.preview.textContent = '';
+    ui.history.replaceChildren();
+    ui.account.textContent = '';
+    setMessage(ui.draftStatus, '', false);
+    setMessage(ui.sendStatus, '', false);
+    setMessage(ui.historyStatus, '', false);
     setMessage(ui.authStatus, message, error);
   }
   async function restoreDraft() {
@@ -212,6 +223,13 @@ if (typeof document !== 'undefined') {
       return;
     }
     activeKeyHex = session.draftKey;
+    // Never expose a previous principal's in-memory form or history while the
+    // current principal's scoped data is being restored.
+    ui.sender.value = '';
+    ui.to.value = '';
+    ui.cc.value = '';
+    ui.files.value = '';
+    ui.history.replaceChildren();
     ui.auth.hidden = true;
     ui.workspace.hidden = false;
     ui.compose.hidden = session.canSend !== true;
