@@ -1,3 +1,4 @@
+import { createHmac } from 'crypto';
 import { asyncRoute } from './lib/asyncRoute';
 import { HistoryExportService, HistoryExportError } from './services/historyExport';
 import { createHistoryExportRouter } from './routes/historyExportRoutes';
@@ -54,8 +55,16 @@ export function mountCommercialUpload(app: Express, pool: Pool, storage: Storage
   }
   app.use('/api',commercialSession(identities,secret,origin));
   app.post('/api/logout',(_req,res)=>{clearCookie(res,SEND_SESSION_COOKIE);res.json({ok:true});});
-  app.get('/api/session',(req,res)=>res.json({organizationId:req.sendPrincipal!.organization.id,
-    role:req.sendPrincipal!.membership.role,canSend:req.sendPrincipal!.membership.canSend}));
+  app.get('/api/session',(req,res)=>{
+    const p=req.sendPrincipal!;
+    // Derived per organization + user; never store a raw email or user ID in browser preferences.
+    // This key only decrypts the current principal's local encrypted message draft.
+    const draftKey=createHmac('sha256',secret).update(
+      'secure-send:commercial-message:v1:'+p.organization.id+':'+p.user.id
+    ).digest('hex');
+    res.json({organizationId:p.organization.id,role:p.membership.role,canSend:p.membership.canSend,
+      draftKey});
+  });
   const connection = (principal: SendPrincipal) =>
     new CommercialSendConnection(principal,pool,usage,gcs);
   app.use('/api/transfers',createRateLimiter({windowMs:60000,maxRequests:30}),(req,res,next)=>{

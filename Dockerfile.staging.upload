@@ -11,6 +11,18 @@ RUN npm prune --omit=dev --no-audit --no-fund
 FROM node:24-bookworm-slim
 ENV NODE_ENV=production
 WORKDIR /app
+# Upgrade only the already-installed Bookworm security packages reported by
+# Artifact Analysis. Do not add packages that are absent from the base image.
+RUN apt-get update \
+    && apt-get install -y --only-upgrade --no-install-recommends \
+      zlib1g libpam0g libpam-modules libpam-modules-bin libpam-runtime \
+    && test "$(dpkg-query -W -f='${source:Package}' zlib1g)" = "zlib" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge '1:1.2.13.dfsg-1+deb12u1' \
+    && for package in libpam0g libpam-modules libpam-modules-bin libpam-runtime; do \
+      test "$(dpkg-query -W -f='${source:Package}' "$package")" = "pam"; \
+      dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge '1.5.2-6+deb12u3'; \
+    done \
+    && rm -rf /var/lib/apt/lists/*
 # Node.js application does not invoke npm in the runtime image.
 RUN rm -rf /usr/local/lib/node_modules/npm \
     && rm -f /usr/local/bin/npm /usr/local/bin/npx
@@ -18,6 +30,7 @@ COPY --from=builder --chown=node:node /app/package.json ./package.json
 COPY --from=builder --chown=node:node /app/node_modules ./node_modules
 COPY --from=builder --chown=node:node /app/dist ./dist
 COPY --chown=node:node public/upload ./public/upload
+COPY --chown=node:node public/commercial-upload ./public/commercial-upload
 USER node
 EXPOSE 8080
 CMD ["node", "dist/upload-server.js"]

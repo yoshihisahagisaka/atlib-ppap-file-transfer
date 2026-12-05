@@ -1,0 +1,17 @@
+# Build-only: Staging Upload image. No Cloud Run, IAM, Secret or DNS changes.
+substitutions:
+  _REGION: asia-northeast1
+  _REPOSITORY: secure-send-stg
+  _REV: local
+steps:
+- name: gcr.io/cloud-builders/docker
+  args:
+  - build
+  - --file=Dockerfile.staging.upload
+  - --tag=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/secure-send-upload:${_REV}
+  - .
+images:
+- ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/secure-send-upload:${_REV}
+timeout: 1800s
+options:
+  logging: CLOUD_LOGGING_ONLY
