@@ -14,6 +14,7 @@ const MAX_WINDOW_MS = 30 * 60 * 1000;
 
 export interface StagingIdentityObservationConfig {
   expiresAt: number;
+  expectedOrigin: string;
   operator: AllowedIapOperator;
 }
 
@@ -43,7 +44,18 @@ export function readStagingIdentityObservationConfig(
     throw new Error('Missing staging identity observation operator');
   }
   const hostedDomain = env.SECURE_SEND_STAGING_IDENTITY_OBSERVATION_OPERATOR_HD?.trim().toLowerCase();
-  return { expiresAt, operator: { email, ...(hostedDomain ? { hostedDomain } : {}) } };
+  const configuredOrigin = env.SECURE_SEND_STAGING_IDENTITY_OBSERVATION_ORIGIN?.trim();
+  let expectedOrigin: string;
+  try {
+    const parsed = new URL(configuredOrigin ?? '');
+    if (parsed.protocol !== 'https:' || parsed.origin !== configuredOrigin || parsed.username || parsed.password) {
+      throw new Error('invalid origin');
+    }
+    expectedOrigin = parsed.origin;
+  } catch {
+    throw new Error('Invalid staging identity observation origin');
+  }
+  return { expiresAt, expectedOrigin, operator: { email, ...(hostedDomain ? { hostedDomain } : {}) } };
 }
 
 export function createStagingIdentityObservationRouter(
@@ -58,6 +70,11 @@ export function createStagingIdentityObservationRouter(
     res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
     res.setHeader('X-Content-Type-Options', 'nosniff');
     if (now() >= config.expiresAt) {
+      res.status(403).json({ error: 'IDENTITY_OBSERVATION_DENIED' }); return;
+    }
+    const origin = req.get('origin');
+    const fetchSite = req.get('sec-fetch-site');
+    if (origin !== config.expectedOrigin || (fetchSite !== undefined && fetchSite !== 'same-origin')) {
       res.status(403).json({ error: 'IDENTITY_OBSERVATION_DENIED' }); return;
     }
     try {

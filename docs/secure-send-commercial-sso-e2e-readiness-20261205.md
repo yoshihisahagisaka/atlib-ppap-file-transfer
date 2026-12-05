@@ -52,9 +52,10 @@ SECURE_SEND_STAGING_IDENTITY_OBSERVATION=enabled
 SECURE_SEND_STAGING_IDENTITY_OBSERVATION_EXPIRES_AT=<RFC3339, now < value <= now+30m>
 SECURE_SEND_STAGING_IDENTITY_OBSERVATION_OPERATOR_EMAIL=<approved operator; never GitHub/log>
 SECURE_SEND_STAGING_IDENTITY_OBSERVATION_OPERATOR_HD=<optional exact hosted domain>
+SECURE_SEND_STAGING_IDENTITY_OBSERVATION_ORIGIN=https://<exact identity-observe tag host>
 ```
 
-The audience is compiled as the approved service value `/projects/747923289662/locations/asia-northeast1/services/secure-send-upload-stg`; it is never derived from Host. The response sets `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, a no-content CSP, and `nosniff`; no CORS permission is added. Existing commercial HTTP serialization records only the non-sensitive route and status, never headers or response bodies.
+The audience is compiled as the approved service value `/projects/747923289662/locations/asia-northeast1/services/secure-send-upload-stg`; it is never derived from Host. POST additionally requires the exact configured HTTPS tag Origin. A missing or mismatched Origin is denied, and Fetch Metadata is denied when present and not `same-origin`; Host is not an authentication input. The response sets `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, a no-content CSP, and `nosniff`; no CORS permission is added. Existing commercial HTTP serialization records only the non-sensitive route and status, never headers or response bodies.
 
 HTTP 200 does not make the observation one-time. The implementation deliberately provides no new state store. Operational single-use is enforced by a maximum 30-minute window, one named operator, one scheduled observation, and immediate disable/removal in a separately approved deployment Gate. Repeating the request inside that window remains technically possible and must not be described as one-time cryptographic use.
 
@@ -197,9 +198,9 @@ Verify the old concrete revision is Ready and 100%, the new revision is 0%, norm
 
 ### Observation image and 0% Revision plan (not executed)
 
-1. Build only the Staging Upload image from the existing `Dockerfile.staging.upload` and existing Cloud Build configuration. The Dockerfile already copies compiled `dist`, so no new image layout is required.
+1. Build only the Staging Upload image from the existing `Dockerfile.staging.upload` through `cloudbuild.staging.upload.yaml`. This upload-only projection of the existing Staging Cloud Build configuration avoids rebuilding Download or Scan. The Dockerfile already copies compiled `dist`, so no new image layout is required.
 2. Run the existing image vulnerability scan; STOP on CRITICAL or any newly introduced HIGH.
 3. Deploy the immutable digest with `--no-traffic` and a separate tag. Read-only service inspection on 2026-12-05 showed only `phase1` in use; candidate `identity-observe` was unused. Recheck immediately before deployment.
 4. Preserve `phase1`, old Revision 100%, IAP/IAM, OAuth, Secrets, DB, service account, Cloud SQL, resources, and scaling. Add only the approved short-window observation environment values to the new 0% Revision.
 5. Through the tag URL and existing IAP, confirm 404 while disabled, then the signed-JWT success/rejection matrix during the approved window. Never collect a real value into test logs.
-6. Immediately after the single scheduled observation, deploy or select a 0%-traffic Revision with the feature flag absent, remove only the `identity-observe` tag, verify the route is 404, then delete the observation Revision only under a separate cleanup approval. Tag removal alone is not claimed to erase an already running Revision.
+6. Immediately after the single scheduled observation, create a 0%-traffic cleanup Revision with the observation flag, expiry, operator email/domain, and observation Origin all absent. Preserve normal traffic at 100% on the old Revision and preserve the existing `phase1` tag. Remove only the `identity-observe` tag, verify the route is 404, then delete the observation Revision only under a separate cleanup approval. Expiry or tag removal alone is not claimed to remove the feature from an already running Revision.
