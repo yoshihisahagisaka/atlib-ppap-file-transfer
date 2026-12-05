@@ -26,6 +26,24 @@ Allowed future paths, in priority order:
 
 Do not add Directory scopes to the Secure Send OAuth client, create a service account, grant domain-wide delegation, use tokeninfo as a production registration path, or copy an ID token into a shell/GitHub log.
 
+### Existing IAP assertion option
+
+Google documents that a signed IAP assertion uses ES256, the IAP JWKS, issuer `https://cloud.google.com/iap`, a Cloud Run service audience, and a maximum lifetime of about ten minutes. For `identity_source=GOOGLE`, an IAP `sub` such as `accounts.google.com:<id>` contains an ID equivalent to the Google OIDC/Directory user ID. Workforce identities use a different source and subject namespace and must not be normalized: https://cloud.google.com/iap/docs/signed-headers-howto and https://cloud.google.com/docs/authentication/token-types#iap-assertions
+
+`src/lib/iapGoogleIdentity.ts` implements this option without changing a product route. It verifies the signed assertion from `x-goog-iap-jwt-assertion`, exact Staging service audience, issuer, ES256 key, `iat`/`exp` and lifetime, `identity_source=GOOGLE`, `accounts.google.com:<digits>`, and the signed email/optional hosted-domain of the approved operator. It never trusts `X-Goog-Authenticated-User-Id` alone and returns only `{issuer:'https://accounts.google.com', subject}`.
+
+Directory API is unnecessary for a particular registration only when all of the following are true:
+
+1. The request reached a separately approved Staging-only observation route through existing IAP.
+2. The IAP assertion passes the verifier for the exact Cloud Run audience.
+3. `identity_source=GOOGLE`; Workforce/external/service identities are rejected.
+4. The signed operator identity matches the pre-approved tester.
+5. The subsequently selected Google OAuth account produces a verified OIDC `sub` exactly equal to the normalized IAP subject. An email match is insufficient.
+
+No observation endpoint is mounted in this change. A future deployment Gate may add a Staging-only, default-disabled POST route on the existing service. The route must return 404 unless both the Staging environment and an explicit short-lived feature flag are present; accept only the signed assertion; enforce the exact operator; set `Cache-Control: no-store`; never log request headers, JWT, subject, or email; never write DB; and be removed after acceptance.
+
+For protected handoff, the approved operator opens the route through IAP during the acceptance window and transfers the one-time successful response directly into the separately approved registration tool's masked interactive stdin. The response must contain the subject only on HTTP 200, never in a URL, redirect, error, telemetry, screenshot, shell argument, clipboard-sync service, or GitHub record. The registration tool must then require a live Google OAuth proof whose verified `sub` equals that value before allowing a DB transaction. Designing and deploying those two endpoints/tools is a separate Gate.
+
 ## Read-only Cloud SQL preflight
 
 Run through the existing approved Cloud SQL connection path and role. Do not print identity values or Secret contents. Bind the intended organization ID, user ID, issuer, and subject using protected local parameters; never put them in shell history, logs, GitHub, or this repository.
@@ -87,7 +105,7 @@ The preflight must also confirm database `secure_send_staging`, PostgreSQL 17, t
 2. Obtain `issuer` and immutable `subject` only from an ID token that the existing application has successfully verified for signature, issuer, audience, nonce, and expiry. Do not infer subject from email.
 3. Use an approved operator-only path that does not log token contents or identity values. No such dedicated registration command exists in this repository; selecting the operator, protected input channel, and audit destination is an unresolved approval item.
 4. Re-run the read-only preflight. Reject an existing identity bound to another user, multiple active memberships, inactive rows, or an absent/overlapping allowance.
-5. In a separately approved DB-write window, use one transaction, explicit UUIDs, and `INSERT` without upsert. Create only missing fixture rows; do not reactivate or overwrite existing customer rows. The reviewed transaction must lock the selected organization before membership/sender-count checks.
+5. In a separately approved DB-write window, use one transaction, explicit random UUIDs generated for this fixture, and `INSERT` without upsert. Create only missing fixture rows; do not reactivate or overwrite existing customer rows. The reviewed transaction must lock the selected organization before membership/sender-count checks.
 6. Verify using count/status-only queries, then record only generated fixture UUIDs in the restricted operational record. Never record issuer, subject, email, tokens, or Secret values in GitHub.
 
 Registration transaction template for that later approved gate (protected bound parameters only):
@@ -109,7 +127,9 @@ COMMIT;
 
 If an approved existing test organization is reused, omit its `INSERT`, lock it by UUID, and prove it is the intended active fixture before creating the user-side rows. Never use `ON CONFLICT DO UPDATE`.
 
-Rollback must be pre-written before registration and limited to the generated fixture IDs. Use `scripts/validation/commercial-identity-fixture-rollback.cjs` through the existing approved `pg` connection. It begins `SERIALIZABLE`, takes the canonical organization advisory lock, locks organization/user/membership/identity rows in order, validates exact ownership, checks every known tenant dependency twice, and throws before DELETE on any mismatch. Its catch path explicitly issues `ROLLBACK`; its return value contains counts only.
+At registration, store a restricted fixture manifest outside GitHub containing the operation ID, generated organization/user UUIDs, their exact returned `created_at` values, approved operator, environment/database, and approval reference. Do not include email, subject, token, or Secret. Pre-registration read-only checks must prove both UUIDs absent; post-registration checks must prove those exact UUIDs and timestamps were created by this operation.
+
+Rollback must be pre-written before registration and limited to that manifest. Use `scripts/validation/commercial-identity-fixture-rollback.cjs` through the existing approved `pg` connection. It begins `SERIALIZABLE`, takes the canonical organization advisory lock, locks organization/user/membership/identity rows in order, validates exact ownership and the manifest `created_at` provenance, checks every known tenant dependency twice, and throws before DELETE on any mismatch. Its catch path explicitly issues `ROLLBACK`; its return value contains counts only. Zero dependencies alone never proves that an organization or user is disposable.
 
 Dependencies include transfer groups/transfers, plan assignment, usage periods/reservations/events/outbox, and download observations. Plan or allowance rows are not silently deleted; their presence rejects identity rollback and must be removed by their owning approved workflow first. A concurrent cooperating writer uses the same advisory lock; SERIALIZABLE/FK errors also fail the transaction. The local mock fixture proves query ordering and fail-closed control flow, but it does not replace the separately approved disposable-PostgreSQL lock/serialization test.
 

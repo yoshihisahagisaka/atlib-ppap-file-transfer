@@ -12,9 +12,18 @@ function fixture(input){
  if(!UUID.test(organizationId)||!UUID.test(userId))throw new Error('INVALID_FIXTURE_UUID');
  const issuer=required(input.issuer,'ISSUER');
  if(issuer!=='https://accounts.google.com')throw new Error('INVALID_GOOGLE_ISSUER');
- return{organizationId,userId,issuer,subject:required(input.subject,'SUBJECT')};
+ const organizationCreatedAt=required(input.organizationCreatedAt,'ORGANIZATION_CREATED_AT');
+ const userCreatedAt=required(input.userCreatedAt,'USER_CREATED_AT');
+ if(!Number.isFinite(Date.parse(organizationCreatedAt))||!Number.isFinite(Date.parse(userCreatedAt)))
+  throw new Error('INVALID_FIXTURE_CREATED_AT');
+ const subject=required(input.subject,'SUBJECT');
+ if(!/^[0-9]{1,255}$/.test(subject))throw new Error('INVALID_GOOGLE_SUBJECT');
+ return{organizationId,userId,issuer,subject,organizationCreatedAt,userCreatedAt};
 }
 function one(result,code){if(result.rowCount!==1)throw new Error(code);return result.rows[0];}
+function sameInstant(actual,expected,code){
+ if(!(actual instanceof Date)||actual.toISOString()!==new Date(expected).toISOString())throw new Error(code);
+}
 function noDependencies(result){
  const row=one(result,'DEPENDENCY_CHECK_FAILED');
  for(const [name,value] of Object.entries(row))if(Number(value)!==0)throw new Error('FIXTURE_HAS_DEPENDENCY:'+name);
@@ -41,8 +50,10 @@ async function rollbackCommercialIdentityFixture(client,input){
   await client.query("SET LOCAL lock_timeout='5s'");
   await client.query("SET LOCAL statement_timeout='60s'");
   await client.query("SELECT pg_advisory_xact_lock(hashtextextended('send-usage:'||$1,0))",[f.organizationId]);
-  one(await client.query('/* lock:organization */ SELECT id,status FROM organizations WHERE id=$1 FOR UPDATE',[f.organizationId]),'FIXTURE_ORGANIZATION_MISMATCH');
-  one(await client.query('/* lock:user */ SELECT id,status FROM users WHERE id=$1 FOR UPDATE',[f.userId]),'FIXTURE_USER_MISMATCH');
+  const organization=one(await client.query('/* lock:organization */ SELECT id,status,created_at FROM organizations WHERE id=$1 FOR UPDATE',[f.organizationId]),'FIXTURE_ORGANIZATION_MISMATCH');
+  sameInstant(organization.created_at,f.organizationCreatedAt,'FIXTURE_ORGANIZATION_PROVENANCE_MISMATCH');
+  const user=one(await client.query('/* lock:user */ SELECT id,status,created_at FROM users WHERE id=$1 FOR UPDATE',[f.userId]),'FIXTURE_USER_MISMATCH');
+  sameInstant(user.created_at,f.userCreatedAt,'FIXTURE_USER_PROVENANCE_MISMATCH');
   one(await client.query('/* lock:membership */ SELECT organization_id,user_id FROM memberships WHERE organization_id=$1 AND user_id=$2 FOR UPDATE',[f.organizationId,f.userId]),'FIXTURE_MEMBERSHIP_MISMATCH');
   one(await client.query('/* lock:identity */ SELECT user_id FROM user_identities WHERE issuer=$1 AND subject=$2 AND user_id=$3 FOR UPDATE',[f.issuer,f.subject,f.userId]),'FIXTURE_IDENTITY_MISMATCH');
   noDependencies(await client.query(dependencySql,[f.organizationId,f.userId,f.issuer,f.subject]));

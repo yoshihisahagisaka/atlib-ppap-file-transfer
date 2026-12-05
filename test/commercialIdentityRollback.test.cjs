@@ -5,7 +5,8 @@ const {rollbackCommercialIdentityFixture}=require('../scripts/validation/commerc
 
 const organizationId='11111111-1111-4111-8111-111111111111';
 const userId='33333333-3333-4333-8333-333333333333';
-const input={organizationId,userId,issuer:'https://accounts.google.com',subject:'fixture-subject'};
+const createdAt='2026-12-05T00:00:00.000Z';
+const input={organizationId,userId,issuer:'https://accounts.google.com',subject:'123456789012345678901',organizationCreatedAt:createdAt,userCreatedAt:createdAt};
 const empty=()=>({other_memberships:0,other_identities:0,transfer_groups:0,transfers:0,plan_assignments:0,usage_periods:0,usage_reservations:0,usage_events:0,usage_outbox:0,download_observations:0});
 
 function harness(options={}){
@@ -14,8 +15,8 @@ function harness(options={}){
   calls.push({sql,args});
   if(sql==='ROLLBACK'){rolledBack=true;return{rowCount:null,rows:[]};}
   if(sql==='COMMIT'){committed=true;return{rowCount:null,rows:[]};}
-  if(sql.includes('lock:organization'))return options.foreignOrganization?{rowCount:0,rows:[]}:{rowCount:1,rows:[{id:organizationId,status:'active'}]};
-  if(sql.includes('lock:user'))return{rowCount:1,rows:[{id:userId,status:'active'}]};
+  if(sql.includes('lock:organization'))return options.foreignOrganization?{rowCount:0,rows:[]}:{rowCount:1,rows:[{id:organizationId,status:'active',created_at:new Date(options.provenanceMismatch?'2026-12-04T00:00:00Z':createdAt)}]};
+  if(sql.includes('lock:user'))return{rowCount:1,rows:[{id:userId,status:'active',created_at:new Date(createdAt)}]};
   if(sql.includes('lock:membership'))return options.membershipMismatch?{rowCount:0,rows:[]}:{rowCount:1,rows:[{organization_id:organizationId,user_id:userId}]};
   if(sql.includes('lock:identity'))return options.identityMismatch?{rowCount:0,rows:[]}:{rowCount:1,rows:[{user_id:userId}]};
   if(sql.includes('/* dependencies */')){
@@ -54,6 +55,7 @@ test('fixture rollback accepts only the canonical Google Discovery issuer',async
 for(const [name,options,error] of [
  ['dependency row',{dependency:{usage_events:1}},/FIXTURE_HAS_DEPENDENCY:usage_events/],
  ['foreign organization',{foreignOrganization:true},/FIXTURE_ORGANIZATION_MISMATCH/],
+ ['fixture provenance mismatch',{provenanceMismatch:true},/FIXTURE_ORGANIZATION_PROVENANCE_MISMATCH/],
  ['membership ownership mismatch',{membershipMismatch:true},/FIXTURE_MEMBERSHIP_MISMATCH/],
  ['identity ownership mismatch',{identityMismatch:true},/FIXTURE_IDENTITY_MISMATCH/],
  ['another organization membership',{dependency:{other_memberships:1}},/FIXTURE_HAS_DEPENDENCY:other_memberships/],
