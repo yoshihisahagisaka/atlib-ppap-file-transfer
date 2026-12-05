@@ -11,6 +11,21 @@ This runbook prepares, but does not authorize, Cloud SQL writes, OAuth changes, 
 - CONFLICT / separate design gate: logout clears the browser cookie, but the HMAC session is stateless. A copied cookie remains cryptographically valid until its one-hour expiry unless membership is suspended. Server-side replay revocation would change the approved authentication/session design and is not part of this change.
 - UNKNOWN until the gated E2E: actual Google identity, Staging DB fixture, IAP test-user access, and the normal-origin browser callback.
 
+## Google identity acquisition decision
+
+- The repository and the related local atLIB worktrees contain no approved Admin SDK Directory API client, GAM/GAMADV-XTD3 workflow, domain-wide-delegation configuration, or protected handoff command for Directory `User.id`.
+- Neither GAM variant is installed in the checked workstation environment. A read-only query of enabled APIs could not complete because the existing gcloud credential requires interactive reauthentication; this is not authorization to log in, change account, enable an API, or add a scope.
+- The intended test account was not supplied, so managed-account status cannot be established. **Directory API acquisition is therefore UNKNOWN and STOP for the registration gate.**
+- Google documents that Directory `users.get` can return the unique `User.id`, but requires an already-approved Directory scope such as `admin.directory.user.readonly`: https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/get
+- Google OIDC documents `sub` as the stable Google Account identifier, and the Discovery issuer is `https://accounts.google.com`: https://developers.google.com/identity/openid-connect/openid-connect and https://developers.google.com/identity/openid-connect/reference
+
+Allowed future paths, in priority order:
+
+1. Reuse an existing Workspace-admin read-only Directory workflow only after its owner, delegated administrator, client, scope, audit destination, and protected output channel are identified and approved. Retrieve only the intended managed user and hand the returned `User.id` directly to the DB registration operator through that protected channel.
+2. If no approved Directory workflow exists, use the existing Secure Send OAuth client and normal callback only in a separately approved bootstrap observation flow that validates the ID token with the existing OIDC verifier and returns no session for the still-unregistered identity. The application currently discards the verified claims on membership denial and has no secret-safe capture path, so this alternative requires a separate design/review; do not add logging or expose claims in an error response.
+
+Do not add Directory scopes to the Secure Send OAuth client, create a service account, grant domain-wide delegation, use tokeninfo as a production registration path, or copy an ID token into a shell/GitHub log.
+
 ## Read-only Cloud SQL preflight
 
 Run through the existing approved Cloud SQL connection path and role. Do not print identity values or Secret contents. Bind the intended organization ID, user ID, issuer, and subject using protected local parameters; never put them in shell history, logs, GitHub, or this repository.
@@ -58,7 +73,13 @@ WHERE organization_id = $3
 ROLLBACK;
 ```
 
-Required result: one intended identity, exactly one active membership, a reviewed `can_send` value, and exactly one current allowance if sending is in scope. Any different result is STOP.
+Stage-specific expected results:
+
+- Before a new registration: `identity_matches=0`; the generated fixture organization/user IDs must also be absent. A result of 1 means reuse/reconciliation review, not another INSERT. More than 1 is impossible under the intended key and is STOP/schema-drift evidence.
+- After the separately approved registration: `identity_matches=1`, `active_identity_memberships=1`, the intended organization/user are active, and `can_send` equals the approved fixture setting.
+- Before sending is exercised: exactly one current allowance must exist. Identity-only SSO observation may proceed with `can_send=false`; absence of an allowance must not be silently treated as unlimited.
+
+The preflight must also confirm database `secure_send_staging`, PostgreSQL 17, the reviewed migration ledger/hash set, role ACL including column privileges, and a restorable Staging backup. Any mismatch is STOP.
 
 ## Identity acquisition and registration gate
 
@@ -88,32 +109,30 @@ COMMIT;
 
 If an approved existing test organization is reused, omit its `INSERT`, lock it by UUID, and prove it is the intended active fixture before creating the user-side rows. Never use `ON CONFLICT DO UPDATE`.
 
-Rollback must be pre-written before registration and limited to the generated fixture IDs. In one transaction, first prove there are no transfers, usage reservations/events, or other dependent business rows; then delete the fixture membership and identity, followed by the fixture-only user and organization. If any dependent row exists, STOP and retain the fixture for a separately approved retention/removal decision. Never use email/domain predicates for rollback.
+Rollback must be pre-written before registration and limited to the generated fixture IDs. Use `scripts/validation/commercial-identity-fixture-rollback.cjs` through the existing approved `pg` connection. It begins `SERIALIZABLE`, takes the canonical organization advisory lock, locks organization/user/membership/identity rows in order, validates exact ownership, checks every known tenant dependency twice, and throws before DELETE on any mismatch. Its catch path explicitly issues `ROLLBACK`; its return value contains counts only.
 
-```sql
-BEGIN;
--- Abort unless all dependency counts for fixture organization $1 / user $3 are zero.
-SELECT count(*) FROM transfer_groups WHERE organization_id=$1 OR sender_user_id=$3;
-SELECT count(*) FROM transfers WHERE organization_id=$1 OR sender_user_id=$3;
-SELECT count(*) FROM send_usage_reservations WHERE organization_id=$1;
-SELECT count(*) FROM send_usage_events WHERE organization_id=$1;
-SELECT count(*) FROM send_usage_outbox WHERE organization_id=$1;
-SELECT count(*) FROM send_download_observations WHERE organization_id=$1;
-DELETE FROM memberships WHERE organization_id=$1 AND user_id=$3;
-DELETE FROM user_identities WHERE issuer=$4 AND subject=$5 AND user_id=$3;
-DELETE FROM users WHERE id=$3;
--- Delete only an organization created solely for this fixture and only after
--- its approved allowance/plan rows have been removed by their owning workflow.
-DELETE FROM organizations WHERE id=$1;
-COMMIT;
-```
+Dependencies include transfer groups/transfers, plan assignment, usage periods/reservations/events/outbox, and download observations. Plan or allowance rows are not silently deleted; their presence rejects identity rollback and must be removed by their owning approved workflow first. A concurrent cooperating writer uses the same advisory lock; SERIALIZABLE/FK errors also fail the transaction. The local mock fixture proves query ordering and fail-closed control flow, but it does not replace the separately approved disposable-PostgreSQL lock/serialization test.
 
-## Normal-origin Staging E2E traffic gate
+## Normal-origin Staging E2E gates
+
+### Gate 1: existing revision SSO proof — no traffic change
+
+The existing 100% revision `secure-send-upload-stg-00001-htf` already contains the Google SSO backend. After the identity registration gate, first use the normal origin `https://secure-send-upload-stg-747923289662.asia-northeast1.run.app` without changing traffic:
+
+1. Confirm the old concrete revision remains Ready and 100%, IAP remains enabled, and anonymous IAM is absent.
+2. Pass IAP as the named tester and start `/auth/google/login` on the normal origin.
+3. Complete Google authorization and callback to the same normal origin.
+4. Confirm registered issuer/subject, one active membership, session Cookie issuance, and successful `/api/session`.
+5. Log out, confirm browser Cookie removal, and confirm a new browser request without that Cookie receives 401.
+
+This proves the existing backend SSO path only. It does not prove the new commercial UI. A copied stateless Cookie may remain usable until its one-hour expiry while membership remains active; immediate replay revocation remains a separate pre-public-release design gate.
+
+### Gate 2: new commercial UI — separately approved traffic window
 
 Prerequisites:
 
-1. IAP tester and private access confirmed.
-2. Approved identity fixture and active single membership confirmed without exposing identity values.
+1. Gate 1 SSO proof passed on the existing revision.
+2. IAP tester and private access confirmed; approved identity fixture and active single membership confirmed without exposing identity values.
 3. Old `secure-send-upload-stg-00001-htf` is Ready at 100%; new `secure-send-upload-stg-00004-gul` is Ready at 0% and uses digest `sha256:23bd50e3632cdd60c2b854a0f4275a76eca60ea33681d1503284c8eb651bf1ce`.
 4. IAP, IAM, service account, Cloud SQL attachment, environment-variable names, Secret references, CPU/memory/scaling, and normal origin match the approved snapshot.
 5. A short acceptance window, operator, observer, and rollback owner are named.
