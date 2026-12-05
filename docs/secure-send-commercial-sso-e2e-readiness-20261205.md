@@ -40,7 +40,23 @@ Directory API is unnecessary for a particular registration only when all of the 
 4. The signed operator identity matches the pre-approved tester.
 5. The subsequently selected Google OAuth account produces a verified OIDC `sub` exactly equal to the normalized IAP subject. An email match is insufficient.
 
-No observation endpoint is mounted in this change. A future deployment Gate may add a Staging-only, default-disabled POST route on the existing service. The route must return 404 unless both the Staging environment and an explicit short-lived feature flag are present; accept only the signed assertion; enforce the exact operator; set `Cache-Control: no-store`; never log request headers, JWT, subject, or email; never write DB; and be removed after acceptance.
+The code now contains `POST /__staging/identity-observe`, but it is not mounted unless every startup gate below passes. With the flag absent/disabled the path is an ordinary 404. A bad Project, service, mode, window, or operator configuration fails startup; an expired mounted window returns a generic 403. No DB dependency is injected into the route.
+
+Required settings for a separately approved observation Revision:
+
+```text
+SECURE_SEND_COMMERCIAL_MODE=enabled
+GCP_PROJECT_ID=atlib-secure-send-stg
+K_SERVICE=secure-send-upload-stg                 # Cloud Run supplied; must match
+SECURE_SEND_STAGING_IDENTITY_OBSERVATION=enabled
+SECURE_SEND_STAGING_IDENTITY_OBSERVATION_EXPIRES_AT=<RFC3339, now < value <= now+30m>
+SECURE_SEND_STAGING_IDENTITY_OBSERVATION_OPERATOR_EMAIL=<approved operator; never GitHub/log>
+SECURE_SEND_STAGING_IDENTITY_OBSERVATION_OPERATOR_HD=<optional exact hosted domain>
+```
+
+The audience is compiled as the approved service value `/projects/747923289662/locations/asia-northeast1/services/secure-send-upload-stg`; it is never derived from Host. The response sets `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, a no-content CSP, and `nosniff`; no CORS permission is added. Existing commercial HTTP serialization records only the non-sensitive route and status, never headers or response bodies.
+
+HTTP 200 does not make the observation one-time. The implementation deliberately provides no new state store. Operational single-use is enforced by a maximum 30-minute window, one named operator, one scheduled observation, and immediate disable/removal in a separately approved deployment Gate. Repeating the request inside that window remains technically possible and must not be described as one-time cryptographic use.
 
 For protected handoff, the approved operator opens the route through IAP during the acceptance window and transfers the one-time successful response directly into the separately approved registration tool's masked interactive stdin. The response must contain the subject only on HTTP 200, never in a URL, redirect, error, telemetry, screenshot, shell argument, clipboard-sync service, or GitHub record. The registration tool must then require a live Google OAuth proof whose verified `sub` equals that value before allowing a DB transaction. Designing and deploying those two endpoints/tools is a separate Gate.
 
@@ -133,6 +149,8 @@ Rollback must be pre-written before registration and limited to that manifest. U
 
 Dependencies include transfer groups/transfers, plan assignment, usage periods/reservations/events/outbox, and download observations. Plan or allowance rows are not silently deleted; their presence rejects identity rollback and must be removed by their owning approved workflow first. A concurrent cooperating writer uses the same advisory lock; SERIALIZABLE/FK errors also fail the transaction. The local mock fixture proves query ordering and fail-closed control flow, but it does not replace the separately approved disposable-PostgreSQL lock/serialization test.
 
+On 2026-12-05 the existing `atlib-test-runner` VM was used with dedicated temporary Docker network, PostgreSQL 17 tmpfs data, and Node.js 24 container. Six real-PostgreSQL tests passed: normal rollback, manifest mismatch/full rollback, canonical advisory-lock writer serialization, organization/user row-lock fencing of a non-cooperating writer, database `40001` rollback, and unlisted FK `23503` rollback. The containers/network were removed by trap and the exact temporary directory was removed after verification. No Cloud SQL or existing container was used.
+
 ## Normal-origin Staging E2E gates
 
 ### Gate 1: existing revision SSO proof — no traffic change
@@ -176,3 +194,12 @@ gcloud run services update-traffic secure-send-upload-stg \
 ```
 
 Verify the old concrete revision is Ready and 100%, the new revision is 0%, normal health is restored, and IAP/IAM/runtime settings are unchanged. Do not delete either revision during the acceptance window.
+
+### Observation image and 0% Revision plan (not executed)
+
+1. Build only the Staging Upload image from the existing `Dockerfile.staging.upload` and existing Cloud Build configuration. The Dockerfile already copies compiled `dist`, so no new image layout is required.
+2. Run the existing image vulnerability scan; STOP on CRITICAL or any newly introduced HIGH.
+3. Deploy the immutable digest with `--no-traffic` and a separate tag. Read-only service inspection on 2026-12-05 showed only `phase1` in use; candidate `identity-observe` was unused. Recheck immediately before deployment.
+4. Preserve `phase1`, old Revision 100%, IAP/IAM, OAuth, Secrets, DB, service account, Cloud SQL, resources, and scaling. Add only the approved short-window observation environment values to the new 0% Revision.
+5. Through the tag URL and existing IAP, confirm 404 while disabled, then the signed-JWT success/rejection matrix during the approved window. Never collect a real value into test logs.
+6. Immediately after the single scheduled observation, deploy or select a 0%-traffic Revision with the feature flag absent, remove only the `identity-observe` tag, verify the route is 404, then delete the observation Revision only under a separate cleanup approval. Tag removal alone is not claimed to erase an already running Revision.

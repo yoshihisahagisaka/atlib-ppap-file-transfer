@@ -18,7 +18,9 @@
     "migrate:sso-verify": "node --env-file=sso-verify.env -r ts-node/register migrations/runner.ts",
     "test:commercial:connection": "npm run build && node --test test/commercialConnection.test.cjs",
     "test:commercial:identity-rollback": "node --test test/commercialIdentityRollback.test.cjs",
+    "test:commercial:identity-rollback:postgres": "node --test test/commercialIdentityRollback.postgres.test.cjs",
     "test:commercial:iap-identity": "npm run build && node --test test/iapGoogleIdentity.test.cjs",
+    "test:commercial:identity-observation": "npm run build && node --test test/stagingIdentityObservation.test.cjs",
     "test:commercial:export": "npm run build && node --test test/historyExport.test.cjs",
     "test:commercial:ui": "node --test test/commercialUi.test.cjs"
   },

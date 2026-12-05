@@ -15,6 +15,7 @@ import { createRateLimiter } from './middleware/rateLimit';
 import { createUploadRouter } from './routes/uploadRoutes';
 import { createTransferGroupRouter } from './routes/transferGroupRoutes';
 import { createAuditLogRouter } from './routes/auditLogRoutes';
+import { mountStagingIdentityObservation } from './routes/stagingIdentityObservationRoutes';
 
 async function main(): Promise<void> {
   const config = await loadConfig();
@@ -44,6 +45,9 @@ async function main(): Promise<void> {
   app.use(express.json());
 
   app.get('/healthz', (_req, res) => res.status(200).send('ok'));
+
+  // Not mounted unless every short-lived Staging observation gate passed at startup.
+  mountStagingIdentityObservation(app, config.stagingIdentityObservation);
 
   if (config.commercial) {
     mountCommercialUpload(app,pool,storageService,auditLogRepo,config,logger);

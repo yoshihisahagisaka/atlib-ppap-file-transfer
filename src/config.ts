@@ -1,6 +1,8 @@
 import { getSecret } from './lib/secrets';
+import { readStagingIdentityObservationConfig, type StagingIdentityObservationConfig } from './routes/stagingIdentityObservationRoutes';
 
 export interface Config {
+  stagingIdentityObservation?: StagingIdentityObservationConfig;
   commercial?: { origin: string; exportLimits?: {maxDays: number; maxRows: number; maxBytes: number} };
   nodeEnv: string;
   port: number;
@@ -72,7 +74,9 @@ export async function loadConfig(): Promise<Config> {
   if (process.env.SECURE_SEND_COMMERCIAL_MODE && !['enabled','disabled'].includes(process.env.SECURE_SEND_COMMERCIAL_MODE)) {
     throw new Error('Invalid SECURE_SEND_COMMERCIAL_MODE');
   }
+  const commercialMode = process.env.SECURE_SEND_COMMERCIAL_MODE === 'enabled';
   const gcpProjectId = process.env.GCP_PROJECT_ID ?? 'msp-zabbix';
+  const stagingIdentityObservation = readStagingIdentityObservationConfig(process.env, commercialMode);
 
   const dbPassword = await resolveSecret(gcpProjectId, process.env.DB_PASSWORD, 'ppap-db-password');
   const smtpPassword = await resolveSecret(gcpProjectId, process.env.SMTP_PASSWORD, 'ppap-smtp-password');
@@ -113,7 +117,8 @@ export async function loadConfig(): Promise<Config> {
     : process.env.SSO_SESSION_SECRET;
 
   return {
-    commercial: process.env.SECURE_SEND_COMMERCIAL_MODE === 'enabled' ? {
+    stagingIdentityObservation,
+    commercial: commercialMode ? {
       origin: required('SECURE_SEND_PUBLIC_ORIGIN',process.env.SECURE_SEND_PUBLIC_ORIGIN),
       exportLimits: {maxDays:Number(process.env.SEND_EXPORT_MAX_DAYS??90),maxRows:Number(process.env.SEND_EXPORT_MAX_ROWS??10000),
         maxBytes:Number(process.env.SEND_EXPORT_MAX_BYTES??10485760)},
