@@ -120,7 +120,7 @@ The preflight must also confirm database `secure_send_staging`, PostgreSQL 17, t
 
 1. Confirm the named IAP test user can reach the private normal service origin.
 2. Obtain `issuer` and immutable `subject` only from an ID token that the existing application has successfully verified for signature, issuer, audience, nonce, and expiry. Do not infer subject from email.
-3. Use an approved operator-only path that does not log token contents or identity values. No such dedicated registration command exists in this repository; selecting the operator, protected input channel, and audit destination is an unresolved approval item.
+3. Use `scripts/validation/commercial-identity-fixture-register.cjs` only in the separately approved DB-write Gate. It accepts Subject and identity email exclusively through a masked interactive TTY; neither value is accepted through arguments or environment variables. The operator must manually transcribe the browser-observed Subject without screenshots, GitHub, shell history, or synchronized clipboard.
 4. Re-run the read-only preflight. Reject an existing identity bound to another user, multiple active memberships, inactive rows, or an absent/overlapping allowance.
 5. In a separately approved DB-write window, use one transaction, explicit random UUIDs generated for this fixture, and `INSERT` without upsert. Create only missing fixture rows; do not reactivate or overwrite existing customer rows. The reviewed transaction must lock the selected organization before membership/sender-count checks.
 6. Verify using count/status-only queries, then record only generated fixture UUIDs in the restricted operational record. Never record issuer, subject, email, tokens, or Secret values in GitHub.
@@ -136,7 +136,7 @@ SELECT id FROM organizations WHERE id=$1 FOR UPDATE;
 INSERT INTO users(id,status) VALUES ($3,'active');
 INSERT INTO user_identities(issuer,subject,user_id,email) VALUES ($4,$5,$3,$6);
 INSERT INTO memberships(organization_id,user_id,role,status,can_send)
-VALUES ($1,$3,'member','active',true);
+VALUES ($1,$3,'member','active',false);
 -- Apply an allowance only through the already approved allowance workflow;
 -- do not hand-craft send_usage_periods JSON in this identity transaction.
 COMMIT;
@@ -146,11 +146,17 @@ If an approved existing test organization is reused, omit its `INSERT`, lock it 
 
 At registration, store a restricted fixture manifest outside GitHub containing the operation ID, generated organization/user UUIDs, their exact returned `created_at` values, approved operator, environment/database, and approval reference. Do not include email, subject, token, or Secret. Pre-registration read-only checks must prove both UUIDs absent; post-registration checks must prove those exact UUIDs and timestamps were created by this operation.
 
+The registration command requires explicit `staging`, project, database, expected database role, approved operation UUID, approval reference, protected manifest path, and the existing approved PostgreSQL connection. It checks PostgreSQL 17, `current_database()`, and `current_user` in a read-only preflight and again inside a `SERIALIZABLE` transaction. It generates new organization/user UUIDs, takes the canonical organization advisory lock, rechecks UUID/identity/membership absence, creates exactly one active member membership with `can_send=false`, and does not create a Plan or Allowance. Standard output contains only status, counts, and `canSend`.
+
+Before connecting, the command creates an exclusive mode-0600 `PREPARED` manifest in a private directory. The manifest fixes the operation ID, generated UUIDs, exact inserted timestamps, target and approval reference, but contains no Subject or email. After COMMIT it is atomically changed to `COMMITTED`. If that final write fails, the command returns `COMMITTED_MANIFEST_RECOVERY_REQUIRED`; do not retry registration. Reconcile the PREPARED UUID/timestamps against the DB using count/status-only queries, then atomically mark the protected manifest `COMMITTED` or invoke the fail-closed rollback with the Subject re-entered through the protected channel. If the DB transaction fails, zero matching rows plus the `ROLLED_BACK`/PREPARED record is the recovery condition.
+
 Rollback must be pre-written before registration and limited to that manifest. Use `scripts/validation/commercial-identity-fixture-rollback.cjs` through the existing approved `pg` connection. It begins `SERIALIZABLE`, takes the canonical organization advisory lock, locks organization/user/membership/identity rows in order, validates exact ownership and the manifest `created_at` provenance, checks every known tenant dependency twice, and throws before DELETE on any mismatch. Its catch path explicitly issues `ROLLBACK`; its return value contains counts only. Zero dependencies alone never proves that an organization or user is disposable.
 
 Dependencies include transfer groups/transfers, plan assignment, usage periods/reservations/events/outbox, and download observations. Plan or allowance rows are not silently deleted; their presence rejects identity rollback and must be removed by their owning approved workflow first. A concurrent cooperating writer uses the same advisory lock; SERIALIZABLE/FK errors also fail the transaction. The local mock fixture proves query ordering and fail-closed control flow, but it does not replace the separately approved disposable-PostgreSQL lock/serialization test.
 
 On 2026-12-05 the existing `atlib-test-runner` VM was used with dedicated temporary Docker network, PostgreSQL 17 tmpfs data, and Node.js 24 container. Six real-PostgreSQL tests passed: normal rollback, manifest mismatch/full rollback, canonical advisory-lock writer serialization, organization/user row-lock fencing of a non-cooperating writer, database `40001` rollback, and unlisted FK `23503` rollback. The containers/network were removed by trap and the exact temporary directory was removed after verification. No Cloud SQL or existing container was used.
+
+On 2026-12-05 the same VM pattern was used for the registration tool with another dedicated network, PostgreSQL 17 tmpfs database, and temporary directory. Seven tests passed: normal non-sender registration, duplicate rejection, existing Identity rejection, other-organization membership rejection, wrong database/role rejection, transaction-failure full rollback, and post-COMMIT manifest failure recovery followed by the existing fail-closed rollback. All temporary resources were removed. No Cloud SQL or customer/test Identity was accessed.
 
 ## Normal-origin Staging E2E gates
 

@@ -1,0 +1,38 @@
+'use strict';
+const {test,before,after,beforeEach}=require('node:test');const assert=require('node:assert/strict');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');const {Pool}=require('pg');
+const registration=require('../scripts/validation/commercial-identity-fixture-register.cjs');
+const {rollbackCommercialIdentityFixture}=require('../scripts/validation/commercial-identity-fixture-rollback.cjs');
+const connectionString=process.env.SECURE_SEND_IDENTITY_REGISTER_PG_URL;
+if(!connectionString)test('real PostgreSQL 17 identity registration',{skip:'Requires explicit disposable PostgreSQL 17 URL'},()=>{});
+else{
+ const parsed=new URL(connectionString);assert.equal(parsed.hostname,'pg');assert.equal(parsed.pathname,'/secure_send_staging');
+ const pool=new Pool({connectionString,max:8});const issuer=registration.ISSUER,subject='123456789012345678901';
+ const ids={organizationId:'11111111-1111-4111-8111-111111111111',userId:'33333333-3333-4333-8333-333333333333'};
+ const runtime={operationId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',dbRole:'postgres'},createdAt='2026-12-05T00:00:00.000Z',identity={subject,email:'fixture@example.invalid'};
+ before(async()=>{for(const sql of [
+  `CREATE TABLE organizations(id uuid PRIMARY KEY,name text NOT NULL,status text NOT NULL,created_at timestamptz NOT NULL)`,
+  `CREATE TABLE users(id uuid PRIMARY KEY,status text NOT NULL,created_at timestamptz NOT NULL)`,
+  `CREATE TABLE user_identities(issuer text,subject text,user_id uuid REFERENCES users(id),email text,PRIMARY KEY(issuer,subject))`,
+  `CREATE TABLE memberships(organization_id uuid REFERENCES organizations(id),user_id uuid REFERENCES users(id),role text,status text,can_send boolean,PRIMARY KEY(organization_id,user_id))`,
+  `CREATE TABLE organization_plan_assignments(organization_id uuid PRIMARY KEY REFERENCES organizations(id))`,
+  `CREATE TABLE transfer_groups(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),organization_id uuid REFERENCES organizations(id),sender_user_id uuid REFERENCES users(id))`,
+  `CREATE TABLE transfers(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),organization_id uuid REFERENCES organizations(id),sender_user_id uuid REFERENCES users(id))`,
+  `CREATE TABLE send_usage_periods(organization_id uuid REFERENCES organizations(id))`,`CREATE TABLE send_usage_reservations(organization_id uuid REFERENCES organizations(id))`,
+  `CREATE TABLE send_usage_events(organization_id uuid REFERENCES organizations(id))`,`CREATE TABLE send_usage_outbox(organization_id uuid REFERENCES organizations(id))`,
+  `CREATE TABLE send_download_observations(organization_id uuid REFERENCES organizations(id))`])await pool.query(sql);});
+ after(async()=>pool.end());beforeEach(async()=>pool.query(`TRUNCATE send_download_observations,send_usage_outbox,send_usage_events,send_usage_reservations,send_usage_periods,transfers,transfer_groups,organization_plan_assignments,user_identities,memberships,users,organizations CASCADE`));
+ async function run(input={}){const client=await pool.connect();try{return await registration.registerCommercialIdentityFixture(client,{runtime,ids,createdAt,identity,...input});}finally{client.release();}}
+ async function counts(){return(await pool.query(`SELECT (SELECT count(*)::int FROM organizations) organizations,(SELECT count(*)::int FROM users) users,(SELECT count(*)::int FROM user_identities) identities,(SELECT count(*)::int FROM memberships) memberships`)).rows[0];}
+ test('normal registration creates one non-sender fixture and no allowance',async()=>{assert.equal((await run()).canSend,false);assert.deepEqual(await counts(),{organizations:1,users:1,identities:1,memberships:1});assert.equal((await pool.query('SELECT can_send FROM memberships')).rows[0].can_send,false);});
+ test('duplicate registration is rejected without mutation',async()=>{await run();await assert.rejects(run(),/TARGET_NOT_EMPTY/);assert.deepEqual(await counts(),{organizations:1,users:1,identities:1,memberships:1});});
+ test('existing identity is rejected',async()=>{const other='99999999-9999-4999-8999-999999999999';await pool.query("INSERT INTO users VALUES($1,'active',$2)",[other,createdAt]);await pool.query('INSERT INTO user_identities VALUES($1,$2,$3,$4)',[issuer,subject,other,'existing@example.invalid']);await assert.rejects(run(),/TARGET_NOT_EMPTY/);assert.equal((await counts()).organizations,0);});
+ test('user already belonging to another organization is rejected',async()=>{const other='99999999-9999-4999-8999-999999999999';await pool.query("INSERT INTO organizations VALUES($1,'existing','active',$3),($2,'target','active',$3)",[other,ids.organizationId,createdAt]);await pool.query("INSERT INTO users VALUES($1,'active',$2)",[ids.userId,createdAt]);await pool.query("INSERT INTO memberships VALUES($1,$2,'member','active',false)",[other,ids.userId]);await assert.rejects(run(),/TARGET_NOT_EMPTY/);assert.equal((await counts()).memberships,1);});
+ test('wrong database or role is rejected before any write',async()=>{const wrong=new URL(connectionString);wrong.pathname='/postgres';const client=new (require('pg').Client)({connectionString:wrong.toString()});await client.connect();try{await assert.rejects(registration.registerCommercialIdentityFixture(client,{runtime,ids,createdAt,identity}),/INVALID_DATABASE_TARGET/);}finally{await client.end();}await assert.rejects(run({runtime:{...runtime,dbRole:'wrong_role'}}),/INVALID_DATABASE_TARGET/);assert.deepEqual(await counts(),{organizations:0,users:0,identities:0,memberships:0});});
+ test('transaction failure rolls back all rows',async()=>{await pool.query(`CREATE FUNCTION reject_fixture() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'fixture failure'; END$$`);await pool.query(`CREATE TRIGGER reject_fixture BEFORE INSERT ON memberships FOR EACH ROW EXECUTE FUNCTION reject_fixture()`);try{await assert.rejects(run());assert.deepEqual(await counts(),{organizations:0,users:0,identities:0,memberships:0});}finally{await pool.query('DROP TRIGGER reject_fixture ON memberships');await pool.query('DROP FUNCTION reject_fixture()');}});
+ test('manifest finalization failure is recoverable and compatible with fail-closed rollback',async()=>{const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fixture-register-')),manifest=path.join(dir,'manifest.json');const env={SECURE_SEND_FIXTURE_OPERATION_ID:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',SECURE_SEND_FIXTURE_ENVIRONMENT:'staging',GCP_PROJECT_ID:'atlib-secure-send-stg',DB_NAME:'secure_send_staging',SECURE_SEND_FIXTURE_APPROVAL_REFERENCE:'ISSUE-16/GATE-DB',SECURE_SEND_FIXTURE_MANIFEST_PATH:manifest,SECURE_SEND_FIXTURE_DB_URL:connectionString};let prompts=0;
+  env.SECURE_SEND_FIXTURE_DB_ROLE='postgres';try{const result=await registration.executeRegistration({env,readSecret:async()=>++prompts===1?subject:'fixture@example.invalid',writeFinal:()=>{throw Error('simulated manifest failure');},now:()=>new Date(createdAt),randomUUID:(()=>{const values=[ids.organizationId,ids.userId];return()=>values.shift();})()});assert.equal(result.status,'COMMITTED_MANIFEST_RECOVERY_REQUIRED');const prepared=JSON.parse(fs.readFileSync(manifest,'utf8'));assert.equal(prepared.status,'PREPARED');
+   const client=await pool.connect();try{await rollbackCommercialIdentityFixture(client,{organizationId:prepared.organizationId,userId:prepared.userId,issuer,subject,organizationCreatedAt:prepared.organizationCreatedAt,userCreatedAt:prepared.userCreatedAt});}finally{client.release();}assert.deepEqual(await counts(),{organizations:0,users:0,identities:0,memberships:0});
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+ });
+}

@@ -1,0 +1,26 @@
+'use strict';
+const {test}=require('node:test');const assert=require('node:assert/strict');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const register=require('../scripts/validation/commercial-identity-fixture-register.cjs');
+const operationId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+function env(extra={}){return{SECURE_SEND_FIXTURE_OPERATION_ID:operationId,SECURE_SEND_FIXTURE_ENVIRONMENT:'staging',GCP_PROJECT_ID:'atlib-secure-send-stg',DB_NAME:'secure_send_staging',SECURE_SEND_FIXTURE_DB_ROLE:'fixture_writer',SECURE_SEND_FIXTURE_APPROVAL_REFERENCE:'ISSUE-16/GATE-1',SECURE_SEND_FIXTURE_MANIFEST_PATH:path.join(os.tmpdir(),'fixture.json'),SECURE_SEND_FIXTURE_DB_URL:'postgres://fixture.invalid/secure_send_staging',...extra};}
+test('runtime target and approval are fail-closed',()=>{
+ assert.equal(register.validateRuntime(env()).operationId,operationId);
+ for(const bad of [env({SECURE_SEND_FIXTURE_ENVIRONMENT:'production'}),env({GCP_PROJECT_ID:'other'}),env({DB_NAME:'other'}),env({SECURE_SEND_FIXTURE_DB_ROLE:'bad role'}),env({SECURE_SEND_FIXTURE_OPERATION_ID:'not-uuid'}),env({SECURE_SEND_FIXTURE_APPROVAL_REFERENCE:'bad value'})])assert.throws(()=>register.validateRuntime(bad));
+});
+test('only canonical Google identity values are accepted',()=>{
+ assert.deepEqual(register.validateProtectedIdentity('123456789012345678901','OPERATOR@example.invalid'),{subject:'123456789012345678901',email:'operator@example.invalid'});
+ for(const subject of ['', 'accounts.google.com:123', 'abc'])assert.throws(()=>register.validateProtectedIdentity(subject,'operator@example.invalid'),/SUBJECT/);
+});
+test('prepared manifest is exclusive, private and contains no protected identity',()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'identity-manifest-')),file=path.join(dir,'fixture.json');
+ try{const runtime=register.validateRuntime(env({SECURE_SEND_FIXTURE_MANIFEST_PATH:file}));const record=register.manifestRecord(runtime,{organizationId:'11111111-1111-4111-8111-111111111111',userId:'22222222-2222-4222-8222-222222222222'},'2026-12-05T00:00:00.000Z','PREPARED');
+  register.writePreparedManifest(file,record);const text=fs.readFileSync(file,'utf8');assert.doesNotMatch(text,/123456789|operator@/);assert.equal(JSON.parse(text).canSend,false);assert.throws(()=>register.writePreparedManifest(file,record));
+  if(process.platform!=='win32')assert.equal(fs.statSync(file).mode&0o777,0o600);
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+test('CLI source never accepts subject from argv or environment',()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../scripts/validation/commercial-identity-fixture-register.cjs'),'utf8');
+ assert.doesNotMatch(source,/process\.argv|SUBJECT.*process\.env|env\.[A-Z_]*SUBJECT/);
+ assert.match(source,/PROTECTED_TTY_REQUIRED/);
+});
