@@ -14,7 +14,7 @@ function harness(options={}){
  const client={query:async(sql,args=[])=>{
   calls.push({sql,args});
   if(sql==='ROLLBACK'){rolledBack=true;return{rowCount:null,rows:[]};}
-  if(sql==='COMMIT'){committed=true;return{rowCount:null,rows:[]};}
+  if(sql==='COMMIT'){committed=true;if(options.commitResponseLost)throw Error('connection lost');return{rowCount:null,rows:[]};}
   if(sql.includes('lock:organization'))return options.foreignOrganization?{rowCount:0,rows:[]}:{rowCount:1,rows:[{id:organizationId,status:'active',created_at:new Date(options.provenanceMismatch?'2026-12-04T00:00:00Z':createdAt)}]};
   if(sql.includes('lock:user'))return{rowCount:1,rows:[{id:userId,status:'active',created_at:new Date(createdAt)}]};
   if(sql.includes('lock:membership'))return options.membershipMismatch?{rowCount:0,rows:[]}:{rowCount:1,rows:[{organization_id:organizationId,user_id:userId}]};
@@ -67,3 +67,8 @@ for(const [name,options,error] of [
 });
 
 test('real PostgreSQL lock and serialization behavior',{skip:'Requires separately approved disposable PostgreSQL fixture; mock ordering is not DB concurrency proof'},()=>{});
+
+test('rollback lost COMMIT response is unknown and never followed by ROLLBACK',async()=>{
+ const h=harness({commitResponseLost:true});await assert.rejects(rollbackCommercialIdentityFixture(h.client,input),/ROLLBACK_COMMIT_OUTCOME_UNKNOWN/);
+ const statements=h.calls.map(x=>x.sql);assert.equal(statements.at(-1),'COMMIT');assert.equal(statements.includes('ROLLBACK'),false);
+});

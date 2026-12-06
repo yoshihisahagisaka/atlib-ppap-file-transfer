@@ -34,3 +34,8 @@ test('terminal manifest states cannot be reconciled again',async()=>{
  const result=await register.executeReconciliation({env:env(),readSecret:async prompt=>prompt.startsWith('Google')?'123456789':'fixture@example.invalid',readManifest:()=>base,createPool:()=>{throw Error('must not connect');}});
  assert.deepEqual(result,{status:'STOP',reason:'RECONCILIATION_NOT_ALLOWED'});
 });
+test('rollback CLI rejects non-Staging runtime and non-COMMITTED manifest before DB access',async()=>{
+ await assert.rejects(register.executeRollback({env:env({SECURE_SEND_FIXTURE_ENVIRONMENT:'production'}),readSecret:async()=>{throw Error('must not prompt');}}),/INVALID_STAGING_TARGET/);
+ const runtime=register.validateRuntime(env()),manifest=register.manifestRecord(runtime,{organizationId:'11111111-1111-4111-8111-111111111111',userId:'22222222-2222-4222-8222-222222222222'},'2026-12-06T00:00:00.000Z','ROLLBACK_COMMIT_OUTCOME_UNKNOWN');
+ assert.deepEqual(await register.executeRollback({env:env(),readManifest:()=>manifest,readSecret:async()=>{throw Error('must not prompt');},createPool:()=>{throw Error('must not connect');}}),{status:'STOP',reason:'ROLLBACK_NOT_ALLOWED'});
+});

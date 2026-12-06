@@ -28,6 +28,7 @@ else{
  const secrets=()=>{let prompts=0;return async()=>++prompts===1?subject:identity.email;};
  const idsFactory=()=>{const values=[ids.organizationId,ids.userId];return()=>values.shift();};
  const sharedPoolFactory=()=>({connect:()=>pool.connect(),end:async()=>{}});
+ function committedManifest(dir){const manifest=path.join(dir,'manifest.json'),env=executionEnv(manifest);registration.writePreparedManifest(manifest,registration.manifestRecord({operationId:runtime.operationId,approvalReference:'ISSUE-16/GATE-DB'},ids,createdAt,'COMMITTED'));return{manifest,env};}
  test('normal registration creates one non-sender fixture and no allowance',async()=>{assert.equal((await run()).canSend,false);assert.deepEqual(await counts(),{organizations:1,users:1,identities:1,memberships:1});assert.equal((await pool.query('SELECT can_send FROM memberships')).rows[0].can_send,false);});
  test('duplicate registration is rejected without mutation',async()=>{await run();await assert.rejects(run(),/TARGET_NOT_EMPTY/);assert.deepEqual(await counts(),{organizations:1,users:1,identities:1,memberships:1});});
  test('existing identity is rejected',async()=>{const other='99999999-9999-4999-8999-999999999999';await pool.query("INSERT INTO users VALUES($1,'active',$2)",[other,createdAt]);await pool.query('INSERT INTO user_identities VALUES($1,$2,$3,$4)',[issuer,subject,other,'existing@example.invalid']);await assert.rejects(run(),/TARGET_NOT_EMPTY/);assert.equal((await counts()).organizations,0);});
@@ -54,5 +55,24 @@ else{
   try{const unavailable=await registration.executeReconciliation({env,readSecret:secrets(),createPool:()=>({connect:async()=>{throw Error('unavailable');},end:async()=>{}})});assert.equal(unavailable.status,'STOP');assert.equal(JSON.parse(fs.readFileSync(manifest,'utf8')).status,'COMMIT_OUTCOME_UNKNOWN');
    await pool.query("INSERT INTO organizations VALUES($1,$2,'active',$3)",[ids.organizationId,'Secure Send SSO fixture '+runtime.operationId.slice(0,8),createdAt]);const partial=await registration.executeReconciliation({env,readSecret:secrets(),createPool:sharedPoolFactory});assert.equal(partial.status,'STOP');assert.equal(JSON.parse(fs.readFileSync(manifest,'utf8')).status,'COMMIT_OUTCOME_UNKNOWN');
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
+ });
+ test('rollback CLI deletes a proven fixture and records ROLLED_BACK',async()=>{await run();const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fixture-rollback-')),fixture=committedManifest(dir);
+  try{const result=await registration.executeRollback({env:fixture.env,readSecret:async()=>subject,createPool:sharedPoolFactory});assert.equal(result.status,'ROLLED_BACK');assert.equal(JSON.parse(fs.readFileSync(fixture.manifest,'utf8')).status,'ROLLED_BACK');assert.deepEqual(await counts(),{organizations:0,users:0,identities:0,memberships:0});}
+  finally{fs.rmSync(dir,{recursive:true,force:true});}
+ });
+ test('rollback dependency or wrong role is rejected and restores COMMITTED state',async()=>{await run();await pool.query('INSERT INTO transfer_groups(organization_id,sender_user_id) VALUES($1,$2)',[ids.organizationId,ids.userId]);const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fixture-rollback-stop-')),fixture=committedManifest(dir);
+  try{await assert.rejects(registration.executeRollback({env:fixture.env,readSecret:async()=>subject,createPool:sharedPoolFactory}),/FIXTURE_HAS_DEPENDENCY/);assert.equal(JSON.parse(fs.readFileSync(fixture.manifest,'utf8')).status,'COMMITTED');
+   await pool.query('DELETE FROM transfer_groups');await assert.rejects(registration.executeRollback({env:{...fixture.env,SECURE_SEND_FIXTURE_DB_ROLE:'wrong_role'},readSecret:async()=>subject,createPool:sharedPoolFactory}),/INVALID_DATABASE_TARGET/);assert.equal(JSON.parse(fs.readFileSync(fixture.manifest,'utf8')).status,'COMMITTED');assert.deepEqual(await counts(),{organizations:1,users:1,identities:1,memberships:1});}
+  finally{fs.rmSync(dir,{recursive:true,force:true});}
+ });
+ test('rollback COMMIT response loss stays unknown, forbids retry, and read-only reconciliation confirms deletion',async()=>{await run();const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fixture-rollback-unknown-')),fixture=committedManifest(dir);
+  const ambiguousPool=()=>({connect:async()=>{const client=await pool.connect();return{query:async(sql,args)=>{if(sql==='COMMIT'){await client.query(sql,args);throw Error('simulated response loss');}return client.query(sql,args);},release:()=>client.release()};},end:async()=>{}});
+  try{const unknown=await registration.executeRollback({env:fixture.env,readSecret:async()=>subject,createPool:ambiguousPool});assert.equal(unknown.status,'ROLLBACK_COMMIT_OUTCOME_UNKNOWN');assert.equal(JSON.parse(fs.readFileSync(fixture.manifest,'utf8')).status,'ROLLBACK_COMMIT_OUTCOME_UNKNOWN');assert.deepEqual(await counts(),{organizations:0,users:0,identities:0,memberships:0});
+   assert.equal((await registration.executeRollback({env:fixture.env,readSecret:async()=>subject,createPool:sharedPoolFactory})).status,'STOP');const recovered=await registration.executeRollbackReconciliation({env:fixture.env,readSecret:async()=>subject,createPool:sharedPoolFactory});assert.equal(recovered.status,'ROLLED_BACK');assert.equal(JSON.parse(fs.readFileSync(fixture.manifest,'utf8')).status,'ROLLED_BACK');}
+  finally{fs.rmSync(dir,{recursive:true,force:true});}
+ });
+ test('rollback reconciliation stops on partial state without changing manifest',async()=>{await run();const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fixture-rollback-partial-')),fixture=committedManifest(dir);registration.updateManifest(fixture.manifest,{...JSON.parse(fs.readFileSync(fixture.manifest,'utf8')),status:'ROLLBACK_COMMIT_OUTCOME_UNKNOWN'});await pool.query('DELETE FROM user_identities WHERE issuer=$1 AND subject=$2',[issuer,subject]);
+  try{const result=await registration.executeRollbackReconciliation({env:fixture.env,readSecret:async()=>subject,createPool:sharedPoolFactory});assert.equal(result.status,'STOP');assert.equal(JSON.parse(fs.readFileSync(fixture.manifest,'utf8')).status,'ROLLBACK_COMMIT_OUTCOME_UNKNOWN');}
+  finally{fs.rmSync(dir,{recursive:true,force:true});}
  });
 }

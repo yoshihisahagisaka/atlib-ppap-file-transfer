@@ -44,9 +44,9 @@ const dependencySql=`/* dependencies */ SELECT
  (SELECT count(*)::int FROM send_download_observations WHERE organization_id=$1) AS download_observations`;
 
 async function rollbackCommercialIdentityFixture(client,input){
- const f=fixture(input);let begun=false;
+ const f=fixture(input);let phase='before-transaction';
  try{
-  await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE');begun=true;
+  await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE');phase='write-transaction';
   await client.query("SET LOCAL lock_timeout='5s'");
   await client.query("SET LOCAL statement_timeout='60s'");
   await client.query("SELECT pg_advisory_xact_lock(hashtextextended('send-usage:'||$1,0))",[f.organizationId]);
@@ -64,10 +64,11 @@ async function rollbackCommercialIdentityFixture(client,input){
   one(await client.query('DELETE FROM user_identities WHERE issuer=$1 AND subject=$2 AND user_id=$3 RETURNING user_id',[f.issuer,f.subject,f.userId]),'FIXTURE_IDENTITY_DELETE_MISMATCH');
   one(await client.query('DELETE FROM users WHERE id=$1 RETURNING id',[f.userId]),'FIXTURE_USER_DELETE_MISMATCH');
   one(await client.query('DELETE FROM organizations WHERE id=$1 RETURNING id',[f.organizationId]),'FIXTURE_ORGANIZATION_DELETE_MISMATCH');
-  await client.query('COMMIT');begun=false;
+  phase='commit-sent';await client.query('COMMIT');phase='committed';
   return{deleted:{organizations:1,users:1,userIdentities:1,memberships:1},dependencies:0};
  }catch(error){
-  if(begun){try{await client.query('ROLLBACK');}catch{}}
+  if(phase==='commit-sent')throw new Error('ROLLBACK_COMMIT_OUTCOME_UNKNOWN');
+  if(phase==='write-transaction'){try{await client.query('ROLLBACK');}catch{}}
   throw error;
  }
 }

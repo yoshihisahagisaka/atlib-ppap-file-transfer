@@ -2,6 +2,7 @@
 
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const {Pool}=require('pg');
+const {rollbackCommercialIdentityFixture}=require('./commercial-identity-fixture-rollback.cjs');
 const ISSUER='https://accounts.google.com';
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -47,7 +48,7 @@ function readProtectedManifest(file,runtime){
  if(record.version!==1||record.environment!=='staging'||record.projectId!=='atlib-secure-send-stg'||record.database!=='secure_send_staging'||
   record.operationId!==runtime.operationId||record.approvalReference!==runtime.approvalReference||record.issuer!==ISSUER||record.canSend!==false||
   !UUID.test(record.organizationId)||!UUID.test(record.userId)||!Number.isFinite(Date.parse(record.organizationCreatedAt))||
-  !Number.isFinite(Date.parse(record.userCreatedAt))||!['PREPARED','COMMIT_OUTCOME_UNKNOWN','COMMITTED','ROLLED_BACK'].includes(record.status))throw Error('INVALID_FIXTURE_MANIFEST');
+  !Number.isFinite(Date.parse(record.userCreatedAt))||!['PREPARED','COMMIT_OUTCOME_UNKNOWN','COMMITTED','ROLLED_BACK','ROLLBACK_PREPARED','ROLLBACK_COMMIT_OUTCOME_UNKNOWN'].includes(record.status))throw Error('INVALID_FIXTURE_MANIFEST');
  return record;
 }
 async function readMaskedLine(prompt,stdin=process.stdin,stdout=process.stdout){
@@ -60,6 +61,10 @@ async function readMaskedLine(prompt,stdin=process.stdin,stdout=process.stdout){
 async function assertTarget(client,expectedDatabase,expectedRole){
  const row=(await client.query("SELECT current_database() AS database,current_user AS role,current_setting('server_version_num')::int AS version,current_setting('transaction_read_only') AS read_only")).rows[0];
  if(row.database!==expectedDatabase||row.role!==expectedRole||Number(row.version)<170000||Number(row.version)>=180000)throw Error('INVALID_DATABASE_TARGET');
+}
+async function preflightRollbackTarget(client,runtime){
+ let begun=false;try{await client.query('BEGIN READ ONLY');begun=true;await assertTarget(client,'secure_send_staging',runtime.dbRole);await client.query('ROLLBACK');begun=false;}
+ catch(error){if(begun){try{await client.query('ROLLBACK');}catch{}}throw error;}
 }
 async function assertAbsent(client,ids,identity){
  const row=(await client.query(`SELECT
@@ -146,7 +151,49 @@ async function executeReconciliation({env=process.env,readSecret=readMaskedLine,
    }finally{client.release();}}
  catch{return{status:'STOP',reason:'RECONCILIATION_STOP'};}finally{await pool.end();}
 }
-if(require.main===module)(process.env.SECURE_SEND_FIXTURE_ACTION==='reconcile'?executeReconciliation():executeRegistration()).then(result=>process.stdout.write(JSON.stringify(result)+'\n')).catch(error=>{
+async function reconcileRollbackOutcome(client,{runtime,manifest,subject}){
+ let begun=false;try{
+  await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY');begun=true;await client.query("SET LOCAL statement_timeout='30s'");await assertTarget(client,'secure_send_staging',runtime.dbRole);
+  const organization=await client.query('SELECT id,name,status,created_at FROM organizations WHERE id=$1',[manifest.organizationId]);
+  const user=await client.query('SELECT id,status,created_at FROM users WHERE id=$1',[manifest.userId]);
+  const identities=await client.query('SELECT issuer,subject,user_id FROM user_identities WHERE (issuer=$1 AND subject=$2) OR user_id=$3',[ISSUER,subject,manifest.userId]);
+  const memberships=await client.query('SELECT organization_id,user_id,role,status,can_send FROM memberships WHERE organization_id=$1 OR user_id=$2',[manifest.organizationId,manifest.userId]);
+  await client.query('ROLLBACK');begun=false;
+  const counts={organizations:organization.rowCount,users:user.rowCount,userIdentities:identities.rowCount,memberships:memberships.rowCount};
+  if(Object.values(counts).every(value=>value===0))return{outcome:'ROLLED_BACK',counts};
+  const o=organization.rows[0],u=user.rows[0],i=identities.rows[0],m=memberships.rows[0];
+  const complete=Object.values(counts).every(value=>value===1)&&o.id===manifest.organizationId&&o.name==='Secure Send SSO fixture '+runtime.operationId.slice(0,8)&&o.status==='active'&&sameInstant(o.created_at,manifest.organizationCreatedAt)&&
+   u.id===manifest.userId&&u.status==='active'&&sameInstant(u.created_at,manifest.userCreatedAt)&&i.issuer===ISSUER&&i.subject===subject&&i.user_id===manifest.userId&&
+   m.organization_id===manifest.organizationId&&m.user_id===manifest.userId&&m.role==='member'&&m.status==='active'&&m.can_send===false;
+  if(!complete)throw Error('ROLLBACK_RECONCILIATION_STOP');return{outcome:'COMMITTED',counts};
+ }catch(error){if(begun){try{await client.query('ROLLBACK');}catch{}}if(error.message==='ROLLBACK_RECONCILIATION_STOP')throw error;throw Error('ROLLBACK_RECONCILIATION_STOP');}
+}
+async function executeRollback({env=process.env,readSecret=readMaskedLine,createPool=options=>new Pool(options),readManifest=readProtectedManifest,writeFinal=updateManifest}={}){
+ const runtime=validateRuntime(env),manifest=readManifest(runtime.manifestPath,runtime);if(manifest.status!=='COMMITTED')return{status:'STOP',reason:'ROLLBACK_NOT_ALLOWED'};
+ const subject=await readSecret('Google Subject: ');if(!/^[0-9]{1,255}$/.test(subject))throw Error('INVALID_GOOGLE_SUBJECT');
+ writeFinal(runtime.manifestPath,{...manifest,status:'ROLLBACK_PREPARED'});
+ const pool=createPool({connectionString:runtime.connectionString,max:1,connectionTimeoutMillis:5000});
+ try{const client=await pool.connect();try{await preflightRollbackTarget(client,runtime);const result=await rollbackCommercialIdentityFixture(client,{organizationId:manifest.organizationId,userId:manifest.userId,issuer:ISSUER,subject,organizationCreatedAt:manifest.organizationCreatedAt,userCreatedAt:manifest.userCreatedAt});
+    try{writeFinal(runtime.manifestPath,{...manifest,status:'ROLLED_BACK'});}catch{return{status:'ROLLBACK_MANIFEST_RECOVERY_REQUIRED',counts:result.deleted};}
+    return{status:'ROLLED_BACK',counts:result.deleted};
+   }finally{client.release();}}
+ catch(error){if(error.message==='ROLLBACK_COMMIT_OUTCOME_UNKNOWN'){try{writeFinal(runtime.manifestPath,{...manifest,status:'ROLLBACK_COMMIT_OUTCOME_UNKNOWN'});}catch{}return{status:'ROLLBACK_COMMIT_OUTCOME_UNKNOWN'};}
+   try{writeFinal(runtime.manifestPath,{...manifest,status:'COMMITTED'});}catch{}throw error;
+ }finally{await pool.end();}
+}
+async function executeRollbackReconciliation({env=process.env,readSecret=readMaskedLine,createPool=options=>new Pool(options),readManifest=readProtectedManifest,writeFinal=updateManifest}={}){
+ const runtime=validateRuntime(env),manifest=readManifest(runtime.manifestPath,runtime);if(!['ROLLBACK_PREPARED','ROLLBACK_COMMIT_OUTCOME_UNKNOWN'].includes(manifest.status))return{status:'STOP',reason:'ROLLBACK_RECONCILIATION_NOT_ALLOWED'};
+ const subject=await readSecret('Google Subject: ');if(!/^[0-9]{1,255}$/.test(subject))throw Error('INVALID_GOOGLE_SUBJECT');
+ const pool=createPool({connectionString:runtime.connectionString,max:1,connectionTimeoutMillis:5000});
+ try{const client=await pool.connect();try{const result=await reconcileRollbackOutcome(client,{runtime,manifest,subject});const status=result.outcome==='ROLLED_BACK'?'ROLLED_BACK':'COMMITTED';
+    try{writeFinal(runtime.manifestPath,{...manifest,status});}catch{return{status:'ROLLBACK_RECONCILIATION_MANIFEST_RECOVERY_REQUIRED',outcome:result.outcome,counts:result.counts};}
+    return{status,outcome:result.outcome,counts:result.counts};
+   }finally{client.release();}}
+ catch{return{status:'STOP',reason:'ROLLBACK_RECONCILIATION_STOP'};}finally{await pool.end();}
+}
+const action=process.env.SECURE_SEND_FIXTURE_ACTION;
+const command=action==='reconcile'?executeReconciliation:action==='rollback'?executeRollback:action==='rollback-reconcile'?executeRollbackReconciliation:executeRegistration;
+if(require.main===module)command().then(result=>process.stdout.write(JSON.stringify(result)+'\n')).catch(error=>{
  const safe=/^[A-Z0-9_:]+$/.test(error.message)?error.message:'REGISTRATION_FAILED';process.stdout.write(JSON.stringify({status:'ERROR',reason:safe})+'\n');process.exitCode=1;
 });
-module.exports={ISSUER,validateRuntime,validateProtectedIdentity,manifestRecord,writePreparedManifest,updateManifest,readProtectedManifest,registerCommercialIdentityFixture,reconcileCommercialIdentityFixture,executeRegistration,executeReconciliation,readMaskedLine};
+module.exports={ISSUER,validateRuntime,validateProtectedIdentity,manifestRecord,writePreparedManifest,updateManifest,readProtectedManifest,registerCommercialIdentityFixture,reconcileCommercialIdentityFixture,reconcileRollbackOutcome,executeRegistration,executeReconciliation,executeRollback,executeRollbackReconciliation,readMaskedLine};
