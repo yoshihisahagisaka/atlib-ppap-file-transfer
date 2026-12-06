@@ -29,8 +29,10 @@ SELECT NOT EXISTS (
   SELECT 1 FROM pg_auth_members m
   JOIN pg_roles member_role ON member_role.oid = m.member
   JOIN pg_roles granted_role ON granted_role.oid = m.roleid
+  -- Match the approved effective-ACL measurement: neither application role
+  -- may inherit another role. Other roles being members of these roles is
+  -- not an escalation for send_migrator/send_runtime themselves.
   WHERE member_role.rolname IN ('send_migrator','send_runtime')
-     OR granted_role.rolname IN ('send_migrator','send_runtime')
 ) AS role_membership_boundary_ok;
 
 SELECT bool_and(
@@ -83,6 +85,7 @@ SELECT has_table_privilege('send_runtime','public.organizations','SELECT')
        AND has_column_privilege('send_runtime','public.user_identities',c.column_name,'UPDATE')
    )
    AND NOT has_schema_privilege('send_runtime','public','CREATE')
+   AND NOT has_table_privilege('send_runtime','public.schema_migrations','SELECT')
    AND NOT has_database_privilege('send_runtime',current_database(),'CREATE') AS runtime_boundary_ok;
 
 ROLLBACK;
