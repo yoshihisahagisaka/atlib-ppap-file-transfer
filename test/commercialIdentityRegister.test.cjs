@@ -24,3 +24,13 @@ test('CLI source never accepts subject from argv or environment',()=>{
  assert.doesNotMatch(source,/process\.argv|SUBJECT.*process\.env|env\.[A-Z_]*SUBJECT/);
  assert.match(source,/PROTECTED_TTY_REQUIRED/);
 });
+test('lost COMMIT response is unknown and never followed by ROLLBACK',async()=>{
+ const statements=[];const client={query:async sql=>{statements.push(sql);if(sql==='COMMIT')throw Error('connection lost');if(sql.startsWith('SELECT current_database'))return{rows:[{database:'secure_send_staging',role:'fixture_writer',version:170000,read_only:'off'}]};if(sql.startsWith('SELECT\n '))return{rows:[{organizations:0,users:0,memberships:0,identities:0}]};if(sql.startsWith('SELECT count(*)'))return{rows:[{count:1,valid:true}]};return{rows:[],rowCount:1};}};
+ await assert.rejects(register.registerCommercialIdentityFixture(client,{runtime:{operationId,dbRole:'fixture_writer'},ids:{organizationId:'11111111-1111-4111-8111-111111111111',userId:'22222222-2222-4222-8222-222222222222'},createdAt:'2026-12-06T00:00:00.000Z',identity:{subject:'123456789',email:'fixture@example.invalid'}}),/COMMIT_OUTCOME_UNKNOWN/);
+ assert.equal(statements.at(-1),'COMMIT');assert.equal(statements.filter(sql=>sql==='ROLLBACK').length,1);
+});
+test('terminal manifest states cannot be reconciled again',async()=>{
+ const runtime=register.validateRuntime(env()),base=register.manifestRecord(runtime,{organizationId:'11111111-1111-4111-8111-111111111111',userId:'22222222-2222-4222-8222-222222222222'},'2026-12-06T00:00:00.000Z','COMMITTED');
+ const result=await register.executeReconciliation({env:env(),readSecret:async prompt=>prompt.startsWith('Google')?'123456789':'fixture@example.invalid',readManifest:()=>base,createPool:()=>{throw Error('must not connect');}});
+ assert.deepEqual(result,{status:'STOP',reason:'RECONCILIATION_NOT_ALLOWED'});
+});

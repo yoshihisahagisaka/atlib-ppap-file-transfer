@@ -41,6 +41,15 @@ function updateManifest(file,record){
  try{fs.renameSync(temporary,file);}catch(error){try{fs.unlinkSync(temporary);}catch{}throw error;}
  fs.chmodSync(file,0o600);
 }
+function readProtectedManifest(file,runtime){
+ const stat=fs.statSync(file);if(!stat.isFile()||(process.platform!=='win32'&&(stat.mode&0o077)!==0))throw Error('INSECURE_FIXTURE_MANIFEST');
+ let record;try{record=JSON.parse(fs.readFileSync(file,'utf8'));}catch{throw Error('INVALID_FIXTURE_MANIFEST');}
+ if(record.version!==1||record.environment!=='staging'||record.projectId!=='atlib-secure-send-stg'||record.database!=='secure_send_staging'||
+  record.operationId!==runtime.operationId||record.approvalReference!==runtime.approvalReference||record.issuer!==ISSUER||record.canSend!==false||
+  !UUID.test(record.organizationId)||!UUID.test(record.userId)||!Number.isFinite(Date.parse(record.organizationCreatedAt))||
+  !Number.isFinite(Date.parse(record.userCreatedAt))||!['PREPARED','COMMIT_OUTCOME_UNKNOWN','COMMITTED','ROLLED_BACK'].includes(record.status))throw Error('INVALID_FIXTURE_MANIFEST');
+ return record;
+}
 async function readMaskedLine(prompt,stdin=process.stdin,stdout=process.stdout){
  if(!stdin.isTTY||!stdout.isTTY||typeof stdin.setRawMode!=='function')throw Error('PROTECTED_TTY_REQUIRED');
  stdout.write(prompt);stdin.setEncoding('utf8');stdin.setRawMode(true);stdin.resume();
@@ -61,11 +70,11 @@ async function assertAbsent(client,ids,identity){
  if(Object.values(row).some(value=>Number(value)!==0))throw Error('FIXTURE_TARGET_NOT_EMPTY');
 }
 async function registerCommercialIdentityFixture(client,input){
- const {runtime,ids,createdAt,identity}=input;let begun=false;
+ const {runtime,ids,createdAt,identity}=input;let phase='before-transaction';
  if(!UUID.test(ids.organizationId)||!UUID.test(ids.userId)||!Number.isFinite(Date.parse(createdAt)))throw Error('INVALID_FIXTURE_PROVENANCE');
  try{
-  await client.query('BEGIN READ ONLY');begun=true;await assertTarget(client,'secure_send_staging',runtime.dbRole);await assertAbsent(client,ids,identity);await client.query('ROLLBACK');begun=false;
-  await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE');begun=true;
+  await client.query('BEGIN READ ONLY');phase='read-only';await assertTarget(client,'secure_send_staging',runtime.dbRole);await assertAbsent(client,ids,identity);await client.query('ROLLBACK');phase='before-transaction';
+  await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE');phase='write-transaction';
   await client.query("SET LOCAL lock_timeout='5s'");await client.query("SET LOCAL statement_timeout='60s'");
   await assertTarget(client,'secure_send_staging',runtime.dbRole);
   await client.query("SELECT pg_advisory_xact_lock(hashtextextended('send-usage:'||$1,0))",[ids.organizationId]);
@@ -80,9 +89,35 @@ async function registerCommercialIdentityFixture(client,input){
    FROM organizations o JOIN memberships m ON m.organization_id=o.id JOIN users u ON u.id=m.user_id JOIN user_identities i ON i.user_id=u.id
    WHERE o.id=$1 AND u.id=$2 AND i.issuer=$3 AND i.subject=$4`,[ids.organizationId,ids.userId,ISSUER,identity.subject])).rows[0];
   if(Number(verified.count)!==1||verified.valid!==true)throw Error('FIXTURE_POSTCONDITION_FAILED');
-  await client.query('COMMIT');begun=false;
+  phase='commit-sent';await client.query('COMMIT');phase='committed';
   return{inserted:{organizations:1,users:1,userIdentities:1,memberships:1},canSend:false};
- }catch(error){if(begun){try{await client.query('ROLLBACK');}catch{}}throw error;}
+ }catch(error){
+  if(phase==='commit-sent')throw Error('COMMIT_OUTCOME_UNKNOWN');
+  if(phase==='read-only'||phase==='write-transaction'){try{await client.query('ROLLBACK');}catch{}}
+  throw error;
+ }
+}
+function sameInstant(actual,expected){return actual instanceof Date&&actual.toISOString()===new Date(expected).toISOString();}
+async function reconcileCommercialIdentityFixture(client,input){
+ const {runtime,manifest,identity}=input;let begun=false;
+ try{
+  await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY');begun=true;
+  await client.query("SET LOCAL lock_timeout='5s'");await client.query("SET LOCAL statement_timeout='30s'");
+  await assertTarget(client,'secure_send_staging',runtime.dbRole);
+  const organization=await client.query('SELECT id,name,status,created_at FROM organizations WHERE id=$1',[manifest.organizationId]);
+  const user=await client.query('SELECT id,status,created_at FROM users WHERE id=$1',[manifest.userId]);
+  const identities=await client.query('SELECT issuer,subject,user_id,email FROM user_identities WHERE (issuer=$1 AND subject=$2) OR user_id=$3',[ISSUER,identity.subject,manifest.userId]);
+  const memberships=await client.query('SELECT organization_id,user_id,role,status,can_send FROM memberships WHERE organization_id=$1 OR user_id=$2',[manifest.organizationId,manifest.userId]);
+  await client.query('ROLLBACK');begun=false;
+  const counts={organizations:organization.rowCount,users:user.rowCount,userIdentities:identities.rowCount,memberships:memberships.rowCount};
+  if(Object.values(counts).every(value=>value===0))return{outcome:'ROLLED_BACK',counts};
+  const o=organization.rows[0],u=user.rows[0],i=identities.rows[0],m=memberships.rows[0];
+  const complete=Object.values(counts).every(value=>value===1)&&o.id===manifest.organizationId&&o.name==='Secure Send SSO fixture '+runtime.operationId.slice(0,8)&&o.status==='active'&&sameInstant(o.created_at,manifest.organizationCreatedAt)&&
+   u.id===manifest.userId&&u.status==='active'&&sameInstant(u.created_at,manifest.userCreatedAt)&&i.issuer===ISSUER&&i.subject===identity.subject&&i.user_id===manifest.userId&&i.email===identity.email&&
+   m.organization_id===manifest.organizationId&&m.user_id===manifest.userId&&m.role==='member'&&m.status==='active'&&m.can_send===false;
+  if(!complete)throw Error('RECONCILIATION_STOP');
+  return{outcome:'COMMITTED',counts};
+ }catch(error){if(begun){try{await client.query('ROLLBACK');}catch{}}if(error.message==='RECONCILIATION_STOP')throw error;throw Error('RECONCILIATION_STOP');}
 }
 async function executeRegistration({env=process.env,readSecret=readMaskedLine,createPool=options=>new Pool(options),writePrepared=writePreparedManifest,writeFinal=updateManifest,now=()=>new Date(),randomUUID=crypto.randomUUID}={}){
  const runtime=validateRuntime(env),identity=validateProtectedIdentity(await readSecret('Google Subject: '),await readSecret('Identity email: '));
@@ -93,10 +128,25 @@ async function executeRegistration({env=process.env,readSecret=readMaskedLine,cr
     try{writeFinal(runtime.manifestPath,{...prepared,status:'COMMITTED'});}catch{return{status:'COMMITTED_MANIFEST_RECOVERY_REQUIRED',counts:result.inserted,canSend:false};}
     return{status:'COMMITTED',counts:result.inserted,canSend:false};
    }finally{client.release();}}
- catch(error){if(!committed){try{writeFinal(runtime.manifestPath,{...prepared,status:'ROLLED_BACK'});}catch{}}throw error;}
+ catch(error){if(error.message==='COMMIT_OUTCOME_UNKNOWN'){
+    try{writeFinal(runtime.manifestPath,{...prepared,status:'COMMIT_OUTCOME_UNKNOWN'});}catch{}
+    return{status:'COMMIT_OUTCOME_UNKNOWN'};
+   }
+   if(!committed){try{writeFinal(runtime.manifestPath,{...prepared,status:'ROLLED_BACK'});}catch{}}throw error;}
  finally{await pool.end();}
 }
-if(require.main===module)executeRegistration().then(result=>process.stdout.write(JSON.stringify(result)+'\n')).catch(error=>{
+async function executeReconciliation({env=process.env,readSecret=readMaskedLine,createPool=options=>new Pool(options),readManifest=readProtectedManifest,writeFinal=updateManifest}={}){
+ const runtime=validateRuntime(env),manifest=readManifest(runtime.manifestPath,runtime),identity=validateProtectedIdentity(await readSecret('Google Subject: '),await readSecret('Identity email: '));
+ if(!['PREPARED','COMMIT_OUTCOME_UNKNOWN'].includes(manifest.status))return{status:'STOP',reason:'RECONCILIATION_NOT_ALLOWED'};
+ const pool=createPool({connectionString:runtime.connectionString,max:1,connectionTimeoutMillis:5000});
+ try{const client=await pool.connect();try{const result=await reconcileCommercialIdentityFixture(client,{runtime,manifest,identity});
+    const status=result.outcome==='COMMITTED'?'COMMITTED':'ROLLED_BACK';
+    try{writeFinal(runtime.manifestPath,{...manifest,status});}catch{return{status:'RECONCILIATION_MANIFEST_RECOVERY_REQUIRED',outcome:result.outcome,counts:result.counts};}
+    return{status,outcome:result.outcome,counts:result.counts};
+   }finally{client.release();}}
+ catch{return{status:'STOP',reason:'RECONCILIATION_STOP'};}finally{await pool.end();}
+}
+if(require.main===module)(process.env.SECURE_SEND_FIXTURE_ACTION==='reconcile'?executeReconciliation():executeRegistration()).then(result=>process.stdout.write(JSON.stringify(result)+'\n')).catch(error=>{
  const safe=/^[A-Z0-9_:]+$/.test(error.message)?error.message:'REGISTRATION_FAILED';process.stdout.write(JSON.stringify({status:'ERROR',reason:safe})+'\n');process.exitCode=1;
 });
-module.exports={ISSUER,validateRuntime,validateProtectedIdentity,manifestRecord,writePreparedManifest,updateManifest,registerCommercialIdentityFixture,executeRegistration,readMaskedLine};
+module.exports={ISSUER,validateRuntime,validateProtectedIdentity,manifestRecord,writePreparedManifest,updateManifest,readProtectedManifest,registerCommercialIdentityFixture,reconcileCommercialIdentityFixture,executeRegistration,executeReconciliation,readMaskedLine};
