@@ -31,13 +31,25 @@ SECURE_SEND_FIXTURE_OPERATION_ID=<approved UUID>
 SECURE_SEND_FIXTURE_APPROVAL_REFERENCE=<approved reference>
 SECURE_SEND_FIXTURE_MANIFEST_PATH=<private committed identity manifest>
 SECURE_SEND_FIXTURE_DB_URL=<existing Auth Proxy loopback URL>
+SECURE_SEND_USAGE_OPERATION_ID=<new usage operation UUID>
+SECURE_SEND_USAGE_APPROVAL_REFERENCE=<separate usage approval reference>
 SECURE_SEND_USAGE_SNAPSHOT_PATH=<private approved snapshot>
+SECURE_SEND_USAGE_SNAPSHOT_SHA256=<canonical JSON SHA-256>
 SECURE_SEND_USAGE_MANIFEST_PATH=<new private result manifest>
 ```
+
+The Identity operation/approval and usage operation/approval must be different. The
+Identity manifest, policy snapshot, and usage manifest must be different files and
+must not alias the same filesystem object. Start with the explicit `initialize`
+action; it records the approved intent and fixed audit identifiers before any DB
+write. Each later action records its own durable intent state before its write.
 
 Run only one explicit action at a time:
 
 ```powershell
+$env:SECURE_SEND_USAGE_ACTION = 'initialize'
+node scripts/validation/commercial-usage-fixture-provision.cjs
+
 $env:SECURE_SEND_USAGE_ACTION = 'prepare'
 node scripts/validation/commercial-usage-fixture-provision.cjs
 
@@ -100,3 +112,72 @@ Before declaring stopped, verify: no active reservation, pending/sending quota n
 - EICAR: only after the benign path and explicit separate approval, prove infected state, notification suppression and exact-generation cleanup. Do not upload real malware.
 
 Any COMMIT ambiguity, partial DB state, scan-generation mismatch, unexpected recipient exposure, new anonymous access, inability to stop sender, or traffic rollback failure is STOP. General publication remains NO-GO.
+
+## Approval proposal and execution controls (review correction 7458895621)
+
+The following is a **Staging E2E proposal**, not a commercial product decision:
+
+| Item | Proposed E2E value | Existing evidence / difference requiring approval |
+| --- | ---: | --- |
+| Contracted/active senders | 1 / 1 | Matches the registered fixture and sender-limit implementation. |
+| Shared quota | 5,000,000,000 bytes | Issue #13 direction is 5 GB per contracted sender; decimal bytes are explicit. |
+| Retention | 7 days | Matches Issue #12 and the deployed bucket lifecycle. |
+| Warning/stop | 80% / 100% | Existing usage domain supports warning and hard reservation refusal. |
+| Maximum file | 200,000,000 bytes | Test proposal only. The HTTP upload ceiling is independently configured as 200 MiB (`200 * 1024 * 1024`), so both limits must be tested and the lower one wins. |
+| Reservation TTL | 900,000 ms | Test proposal only. Existing tests also use 60,000 ms; no commercial decision exists. |
+| Download aggregation window | 3,600,000 ms | Existing PostgreSQL tests use one hour; approval remains required. |
+| Download alert | 5,000,000,000 bytes | Test proposal only; not a formal anomaly threshold. |
+| Period boundary | Exact approved timestamps | No default. Calendar basis/time zone and partial-month treatment remain undecided. |
+| Billing | none | The fixture must never create a real invoice or charge. |
+
+The complete canonical policy JSON is the approval object. Its SHA-256 must match
+`SECURE_SEND_USAGE_SNAPSHOT_SHA256`; approving only selected fields is insufficient.
+
+### GCS CORS change and recovery proposal
+
+Before change, save the bucket metageneration and complete CORS value to a protected
+local evidence file. The candidate must contain exactly the normal Upload origin,
+`PUT`, and the three request headers already bound by the signed upload contract:
+`Content-Type`, `x-goog-content-length-range`, and
+`x-goog-if-generation-match`. No wildcard is permitted. Apply only after a separate
+approval, then re-read the configuration and exercise both preflight and an actual
+create-only signed PUT. PAP, UBLA, IAM, Lifecycle, and Soft Delete must be identical.
+
+Rollback restores the exact saved CORS value (or clears CORS only when the saved
+value was empty), with a metageneration precondition where supported. Re-read the
+bucket and verify the normal Upload origin no longer receives the temporary CORS
+grant. Failure to prove the prior value is a STOP; do not reconstruct it from memory.
+
+### Private Download browser path
+
+The Cloud Run service remains IAM-private. For the bounded Staging test, reusing the
+existing IAP pattern is a candidate outer environment gate only if the selected test
+recipient already has approved IAP access. IAP identity and recipient OTP are two
+different controls: passing IAP must not satisfy, replace, or weaken the recipient
+email/OTP checks. This candidate is not the public product design because ordinary
+recipients must not be required to have a Google account. A production edge/service
+invocation design therefore remains a separate architecture gate. Anonymous Cloud
+Run IAM is not an E2E workaround.
+
+### Bounded execution order
+
+Use the previously successful PowerShell `try/finally` pattern. The `try` section:
+
+1. Reconfirms the approved snapshot hash, fixture, allow-listed sender/recipient
+   mailbox, bucket CORS, private Download route, SMTP reference existence, immutable
+   images, and traffic rollback command.
+2. Runs `initialize`, `prepare`, and read-only reconciliation; only the exact
+   `ALLOWANCE_COMMITTED` result may proceed to `activate`.
+3. Requires `ACTIVE` and `canSend=true`, then moves 100% (never a mixed percentage)
+   to the already accepted commercial UI revision for the bounded window.
+4. Sends one generated non-sensitive file, verifies message persistence and filename
+   insertion, signed PUT constraints, usage finalization, exact-generation scan,
+   allow-listed SMTP delivery, OTP, download, and SHA-256 equality.
+5. Verifies tenant/To/CC boundaries, history, quota, audit, and notification records.
+
+The `finally` section always attempts `stop`, read-only reconciliation, exact-object
+cleanup by recorded generation, traffic rollback, CORS restoration, and non-secret
+evidence capture. Any unknown COMMIT state is reconciled before another mutation;
+neither registration nor deletion is retried. The sender must finish at
+`can_send=false`, prior traffic at 100%, and all temporary access removed. This plan
+does not authorize any of those operations.
