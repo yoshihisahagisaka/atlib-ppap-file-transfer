@@ -40,31 +40,63 @@ export class Mailer {
     const expiresLabel = params.expiresAt.toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' });
     const noteLine = params.note ? `\n添付メッセージ: ${params.note}\n` : '';
     const fileList = params.files.map((f) => `・${f.filename}`).join('\n');
-    const subject = `${this.serviceName} ${params.senderName} より ファイルが届いています`;
+    const subject = this.commercialMode
+      ? `【Secure Send】${params.senderName}様からファイルが届いています`
+      : `atLIB株式会社 ${params.senderName} より ファイルが届いています`;
+    const commercialNote = params.note ? `\n【送信者からのメッセージ】\n${params.note}\n` : '';
+    const commercialText =
+      `${params.senderName}（${params.senderEmail}）様から、Secure Sendを利用してファイルが送信されました。\n` +
+      commercialNote +
+      `\n【送付ファイル】\n${fileList}\n\n` +
+      `ダウンロード期限：${expiresLabel}\n\n` +
+      `■ ダウンロード方法\n\n` +
+      `1. 以下のリンクを開いてください。\n` +
+      `2. ご自身のメールアドレスを入力してください。\n` +
+      `3. メールで届く確認コードを入力し、ファイルをダウンロードしてください。\n\n` +
+      `${params.downloadUrl}\n\n` +
+      `※ファイルに関するお問い合わせは、送信者へご連絡ください。\n` +
+      `※このメールにお心当たりがない場合は、リンクを開かずに削除してください。\n\n` +
+      `――――――――――\n` +
+      `Secure Send\n` +
+      `提供：atLIB株式会社\n` +
+      `https://service.atlib.jp/secure-send/`;
+    const legacyText =
+      `atLIB株式会社の${params.senderName}(${params.senderEmail})よりファイルが送信されました。\n\n` +
+      `有効期限: ${expiresLabel}\n` +
+      noteLine +
+      `\n【送付ファイル】\n${fileList}\n\n` +
+      `以下のリンクからダウンロードしてください(確認コードの入力が必要です。宛先(To)欄に記載の` +
+      `ご自身のメールアドレスをダウンロードページで入力すると、その宛先に確認コードが届きます):\n` +
+      `${params.downloadUrl}\n\n` +
+      `※このメールに心当たりがない場合は破棄してください。返信は受け付けておりません。`;
     await this.transporter.sendMail({
       from: this.fromHeader,
       replyTo: this.commercialMode ? params.senderEmail : undefined,
       to: params.to,
       cc: params.cc.length > 0 ? params.cc : undefined,
       subject,
-      text:
-        `${this.commercialMode ? 'Secure Send' : 'atLIB株式会社'}の${params.senderName}(${params.senderEmail})よりファイルが送信されました。\n\n` +
-        `有効期限: ${expiresLabel}\n` +
-        noteLine +
-        `\n【送付ファイル】\n${fileList}\n\n` +
-        `以下のリンクからダウンロードしてください(確認コードの入力が必要です。宛先(To)欄に記載の` +
-        `ご自身のメールアドレスをダウンロードページで入力すると、その宛先に確認コードが届きます):\n` +
-        `${params.downloadUrl}\n\n` +
-        `※このメールに心当たりがない場合は破棄してください。返信は受け付けておりません。`,
+      text: this.commercialMode ? commercialText : legacyText,
     });
   }
 
   async sendOtpCode(to: string, code: string, filename: string): Promise<void> {
+    const commercialText =
+      `ファイルのダウンロードに必要な確認コードをお知らせします。\n\n` +
+      `確認コード：${code}\n\n` +
+      `ダウンロードページに上記の確認コードを入力してください。\n\n` +
+      `確認コードの有効期限は10分間です。\n\n` +
+      `※確認コードを第三者に共有しないでください。\n` +
+      `※お心当たりがない場合は、このメールを削除してください。\n\n` +
+      `――――――――――\n` +
+      `Secure Send\n` +
+      `提供：atLIB株式会社`;
     await this.transporter.sendMail({
       from: this.fromHeader,
       to,
-      subject: `【${this.serviceName}】ダウンロード確認コード: ${code}`,
-      text:
+      subject: this.commercialMode
+        ? '【Secure Send】ダウンロード確認コードのお知らせ'
+        : `【atLIB】ダウンロード確認コード: ${code}`,
+      text: this.commercialMode ? commercialText :
         `ファイル「${filename}」のダウンロード確認コードです。\n\n` +
         `確認コード: ${code}\n\n` +
         `このコードは10分間有効です。ダウンロードページに入力してください。\n` +
