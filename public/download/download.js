@@ -32,10 +32,16 @@ function formatSize(bytes) {
 
 function renderFileList(files) {
   const list = document.getElementById('file-list');
-  list.innerHTML = '';
+  list.replaceChildren();
   for (const f of files) {
     const li = document.createElement('li');
-    li.innerHTML = `<span class="fname">${f.filename}</span><span class="fsize">${formatSize(f.sizeBytes)}</span>`;
+    const name = document.createElement('span');
+    name.className = 'fname';
+    name.textContent = f.filename;
+    const size = document.createElement('span');
+    size.className = 'fsize';
+    size.textContent = formatSize(f.sizeBytes);
+    li.append(name, size);
     list.appendChild(li);
   }
 }
@@ -49,7 +55,12 @@ async function init() {
     }
     if (info.expiresAt) parts.push(`有効期限: ${new Date(info.expiresAt).toLocaleString('ja-JP')}`);
     if (typeof info.downloadsRemaining === 'number') parts.push(`残りダウンロード回数: ${info.downloadsRemaining}`);
-    document.getElementById('info').innerHTML = parts.join('<br>');
+    const infoElement = document.getElementById('info');
+    infoElement.replaceChildren();
+    parts.forEach((part, index) => {
+      if (index > 0) infoElement.appendChild(document.createElement('br'));
+      infoElement.appendChild(document.createTextNode(part));
+    });
 
     if (info.usable) {
       if (info.files) renderFileList(info.files);
@@ -114,10 +125,13 @@ document.getElementById('verify-otp').addEventListener('click', async () => {
     document.getElementById('request-section').style.display = 'none';
 
     const downloadList = document.getElementById('download-list');
-    downloadList.innerHTML = '';
+    downloadList.replaceChildren();
     for (const f of result.files) {
       const li = document.createElement('li');
-      li.innerHTML = `<span class="fname">${f.filename}</span>`;
+      const name = document.createElement('span');
+      name.className = 'fname';
+      name.textContent = f.filename;
+      li.appendChild(name);
       const link = document.createElement('a');
       link.className = 'dl-btn';
       link.href = f.downloadUrl;

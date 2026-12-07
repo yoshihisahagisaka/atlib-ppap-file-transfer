@@ -66,3 +66,21 @@ authentication assets and a threat/tenant-boundary review.
 
 Until those decisions exist, the Staging E2E snapshot is non-billable test data and
 must not be described as a commercial contract. General publication remains NO-GO.
+
+## Administration design handoff
+
+No administration UI or billing schema is implemented by this gate. The next
+central design should retain PostgreSQL, server-rendered/static HTML and JavaScript,
+and Express where they fit the existing service. The minimum navigation is:
+
+- atLIB operator: Home, Organizations, Billing, Settings;
+- customer organization: Usage, Users, Send history / Audit.
+
+The organization detail should aggregate the approved contract revision, contracted
+sender count, active sender count, capacity/usage and audit references without
+turning the Staging fixture CLI into a management API. Initial scope excludes invoice
+issuance, payment processing, complex order workflows, extra services and a new
+billing platform. Before implementation, central design must select existing staff
+authentication assets and approve the smallest schema/API permission model. The
+Issue #13 price source, sender-ID charging, free admin-only IDs, free recipients and
+Sales Tools URL-only boundary remain unchanged.

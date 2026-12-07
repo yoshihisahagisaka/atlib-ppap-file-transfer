@@ -4,8 +4,11 @@ import type { Config } from '../config';
 export class Mailer {
   private readonly transporter: Transporter;
   private readonly fromHeader: string;
+  private readonly serviceName: string;
+  private readonly commercialMode: boolean;
 
-  constructor(private readonly config: Config['smtp']) {
+  constructor(config: Config['smtp'], commercialMode = false) {
+    this.commercialMode = commercialMode;
     this.transporter = nodemailer.createTransport({
       host: config.host,
       port: config.port,
@@ -13,7 +16,8 @@ export class Mailer {
       auth: { user: config.user, pass: config.password },
     });
     // 受信メールボックスの送信者名が "noreply" とだけ表示されるのを避けるため、表示名を付与する。
-    this.fromHeader = `"atLIB株式会社" <${config.from}>`;
+    this.serviceName = commercialMode ? 'Secure Send' : 'atLIB株式会社';
+    this.fromHeader = `"${this.serviceName}" <${config.from}>`;
   }
 
   /**
@@ -36,14 +40,15 @@ export class Mailer {
     const expiresLabel = params.expiresAt.toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' });
     const noteLine = params.note ? `\n添付メッセージ: ${params.note}\n` : '';
     const fileList = params.files.map((f) => `・${f.filename}`).join('\n');
-    const subject = `atLIB株式会社 ${params.senderName} より ファイルが届いています`;
+    const subject = `${this.serviceName} ${params.senderName} より ファイルが届いています`;
     await this.transporter.sendMail({
       from: this.fromHeader,
+      replyTo: this.commercialMode ? params.senderEmail : undefined,
       to: params.to,
       cc: params.cc.length > 0 ? params.cc : undefined,
       subject,
       text:
-        `atLIB株式会社の${params.senderName}(${params.senderEmail})よりファイルが送信されました。\n\n` +
+        `${this.commercialMode ? 'Secure Send' : 'atLIB株式会社'}の${params.senderName}(${params.senderEmail})よりファイルが送信されました。\n\n` +
         `有効期限: ${expiresLabel}\n` +
         noteLine +
         `\n【送付ファイル】\n${fileList}\n\n` +
@@ -58,7 +63,7 @@ export class Mailer {
     await this.transporter.sendMail({
       from: this.fromHeader,
       to,
-      subject: `【atLIB】ダウンロード確認コード: ${code}`,
+      subject: `【${this.serviceName}】ダウンロード確認コード: ${code}`,
       text:
         `ファイル「${filename}」のダウンロード確認コードです。\n\n` +
         `確認コード: ${code}\n\n` +
@@ -71,7 +76,7 @@ export class Mailer {
     await this.transporter.sendMail({
       from: this.fromHeader,
       to,
-      subject: `【atLIB】ウイルススキャンでファイルが検出されました(${filename})`,
+      subject: `【${this.serviceName}】ウイルススキャンでファイルが検出されました(${filename})`,
       text:
         `送信いただいたファイル「${filename}」からウイルス/マルウェアの疑いが検出されたため、\n` +
         `安全のため削除し、受信者への送信をブロックしました。\n\n` +
@@ -81,7 +86,8 @@ export class Mailer {
   }
 
   async sendStaffAlert(to: string, subject: string, body: string): Promise<void> {
-    await this.transporter.sendMail({ from: this.fromHeader, to, subject: `【PPAP回避システム】${subject}`, text: body });
+    const prefix = this.commercialMode ? 'Secure Send' : 'PPAP回避システム';
+    await this.transporter.sendMail({ from: this.fromHeader, to, subject: `【${prefix}】${subject}`, text: body });
   }
 
   /** Commercial usage notifier supplies only current tenant admins and a minimal, token-free body. */

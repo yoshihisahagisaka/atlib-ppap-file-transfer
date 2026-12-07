@@ -17,15 +17,14 @@ internal Secure Send surface, or remediate the listed security gaps.
 | History CSV | `src/services/historyExport.ts` and history routes | Tenant-scoped export headings and status fields. | Confirm customer/admin audiences, Japanese labels, time zone, retention, and whether identifiers are appropriate for download. |
 | Usage notices | `src/services/commercialUsageNotifications.ts` | Service-name-prefixed warning/full/anomaly subjects; period and byte values for administrators. | Approve recipients, GB/byte display, warning/stop recovery wording, anomaly escalation, and Reply-To. |
 
-### Browser security finding
+### Browser security finding and limited remediation candidate
 
-`public/download/download.js` builds several filename/info fragments with
-`innerHTML` (including the file list and download-all list). Those values are derived
-from API data and therefore constitute an unresolved DOM-XSS risk until proven safely
-escaped or replaced with `textContent`/node construction. This is a code/security
-Gate, not a wording choice. By contrast, the commercial Upload UI builds user data
-with `textContent`/created nodes. Formal remediation requires a separate approved
-minimal change and XSS regression tests; the present inventory does not alter code.
+The pre-send limited change replaces all API-derived `innerHTML` use in
+`public/download/download.js` with `replaceChildren`, `textContent`, explicit DOM
+nodes, and text nodes. The existing layout, OTP and download controls are retained.
+Static XSS regression verifies that the shared script has no `innerHTML` assignment.
+This makes the code a candidate for shared Download regression and Staging image
+acceptance; it is not a Production deployment approval.
 
 ## Mail inventory
 
@@ -37,6 +36,14 @@ minimal change and XSS regression tests; the present inventory does not alter co
 | Staff scan alert | same and scan runner | Prefix `【PPAP回避システム】`; sender/To/file/transfer details may be included. | Legacy PPAP name and fixed audience are not suitable commercial copy. Define minimum necessary personal data and incident routing before reuse. |
 | Capacity warning/full/anomaly | `commercialUsageNotifications.ts` through `Mailer` | Service-name subject with state, period and byte values; intended administrator notification. | Approve brand, recipient role, decimal/binary units, remediation, billing distinction, and escalation timing. |
 | Generic sender identity | `mailer.ts` / runtime SMTP config | SMTP From is configured, but display text is fixed to “atLIB株式会社”. No explicit `replyTo` is set in the current `sendMail` calls. | Reply-To is a GAP/UNKNOWN: decide whether replies go to the authenticated sender, support, or nowhere, including spoofing/DMARC/privacy consequences. Do not infer it from SMTP From. |
+
+The limited commercial candidate now keeps the authenticated SMTP envelope/from
+address, uses the neutral display name `Secure Send` only in commercial mode, and
+sets Reply-To only on the commercial group download notice to its authenticated
+sender address. OTP, infected, and staff subjects use `Secure Send` in commercial
+mode and do not gain Reply-To. Legacy/internal mode retains the existing atLIB and
+PPAP labels and no Reply-To. Final Japanese subject/body wording remains a product
+review item.
 
 ## Cross-cutting review checklist
 

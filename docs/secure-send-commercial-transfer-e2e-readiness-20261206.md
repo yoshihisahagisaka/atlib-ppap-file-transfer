@@ -113,6 +113,55 @@ Before declaring stopped, verify: no active reservation, pending/sending quota n
 
 Any COMMIT ambiguity, partial DB state, scan-generation mismatch, unexpected recipient exposure, new anonymous access, inability to stop sender, or traffic rollback failure is STOP. General publication remains NO-GO.
 
+## Pre-send bounded candidate (2026-12-07 review)
+
+The exact Staging-only snapshot proposed for the next approval is:
+
+- period: `2026-12-01 00:00:00 JST` through, but not including,
+  `2027-01-01 00:00:00 JST` (`1796050800000` to `1798729200000`);
+- candidate execution window: `2026-12-08 10:00–10:30 JST`. This is a proposal,
+  not a scheduled or authorized operation; a later approval must confirm it is still
+  future and record the actual start/end;
+- one contracted and active sender, 5,000,000,000 bytes, retention 7 days,
+  warning 80%, maximum file 200,000,000 bytes, reservation TTL 900,000 ms,
+  download window 3,600,000 ms, download alert 5,000,000,000 bytes, no billing;
+- `effectiveAt` is the separately recorded actual approval/application timestamp
+  inside that period. Never backdate it merely to match the period start;
+- policy JSON, SHA-256, usage operation UUID, approval reference, Identity manifest,
+  and result manifest are private protected files. The usage and Identity approvals
+  remain distinct;
+- recipient address is one pre-approved Staging mailbox and the authenticated sender
+  address is the notification Reply-To. Record only an approval alias/count in public
+  evidence; never the real address;
+- the bounded recipient route is the previously designed IAM-private Staging path.
+  Its IAP access must be read-only confirmed before the window; IAP is an outer test
+  gate and does not replace recipient OTP.
+
+After a real reserve/complete, the allowance event is still verified by exact ID,
+actor, payload, time and uniqueness. Normal usage events no longer prevent `stop` or
+read-only reconciliation. Activation remains stricter: unused counters and no event
+other than the allowance event are required. Stop preserves the period, reservation,
+usage events, assignment and audit evidence.
+
+### Candidate images after this code change
+
+Only services whose runtime files changed are candidates:
+
+1. **Download**: shared `public/download/download.js` DOM-XSS remediation and
+   commercial mail-brand selection used by OTP.
+2. **Scan**: commercial notification branding and authenticated-sender Reply-To for
+   the group download notice.
+3. **Upload**: the operational usage CLI/store hook is source/build output used for
+   the approved Cloud Shell operation, but the running Upload service path is not
+   changed by the hook. Do not rebuild/deploy Upload unless the fixed Docker build
+   input analysis proves that this source change is included and needed at runtime.
+
+For each actually affected service, reuse its existing Staging Dockerfile and fixed
+Cloud Build process, record the immutable digest, wait for Artifact Analysis, require
+CRITICAL 0 and no new HIGH by CVE comparison, and deploy only under a later approval.
+Do not rebuild unaffected services. No image build or deployment is authorized by
+this document.
+
 ## Approval proposal and execution controls (review correction 7458895621)
 
 The following is a **Staging E2E proposal**, not a commercial product decision:

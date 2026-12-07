@@ -212,5 +212,12 @@ test('existing Mailer usage adapter sends minimal notification; OTP path retains
     assert.deepEqual(fake.messages[0].to,['admin@example.test']);assert.match(fake.messages[0].subject,/送信容量/);assert.doesNotMatch(fake.messages[0].text,/確認コード:|https:\/\//);
     assert.match(fake.messages[0].text,/2026\/10\/1/);
     await mailer.sendOtpCode('recipient@example.test','123456','fixture.txt');assert.match(fake.messages[1].text,/123456/);assert.match(fake.messages[1].text,/10分/);
+    const notice={to:['to@example.test'],cc:[],senderEmail:'verified-sender@example.test',senderName:'Sender',note:null,expiresAt:new Date('2026-12-08T00:00:00Z'),downloadUrl:'https://download.example.test/d/token',files:[{filename:'fixture.txt'}]};
+    await mailer.sendGroupDownloadLinkNotice(notice);assert.match(fake.messages[2].from,/atLIB株式会社/);assert.equal(fake.messages[2].replyTo,undefined);
+    const commercial=new Mailer({host:'invalid.example.test',port:587,user:'fixture',password:'fixture',from:'sender@example.test'},true);
+    await commercial.sendGroupDownloadLinkNotice(notice);assert.match(fake.messages[3].from,/Secure Send/);assert.match(fake.messages[3].subject,/Secure Send/);assert.equal(fake.messages[3].replyTo,'verified-sender@example.test');
+    await commercial.sendOtpCode('recipient@example.test','654321','fixture.txt');assert.match(fake.messages[4].subject,/Secure Send/);assert.equal(fake.messages[4].replyTo,undefined);
+    await commercial.sendInfectedNotice('sender@example.test','fixture.txt');assert.match(fake.messages[5].subject,/Secure Send/);
+    await commercial.sendStaffAlert('staff@example.test','alert','body');assert.match(fake.messages[6].subject,/Secure Send/);assert.doesNotMatch(fake.messages[6].subject,/PPAP/);
   } finally {hook.deregister()}
 });

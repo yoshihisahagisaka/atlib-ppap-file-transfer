@@ -72,3 +72,11 @@ test('commercial page is isolated; legacy static view and global audit remain un
   assert.match(commercial, /'secure-send:commercial-message:v1:'/);
   assert.match(commercial, /role:p\.membership\.role,canSend:p\.membership\.canSend/);
 });
+
+test('shared download page renders API values without innerHTML', () => {
+  const script = read('public/download/download.js');
+  assert.doesNotMatch(script, /innerHTML\s*=/);
+  assert.match(script, /name\.textContent = f\.filename/);
+  assert.match(script, /document\.createTextNode\(part\)/);
+  assert.match(script, /downloadList\.replaceChildren\(\)/);
+});

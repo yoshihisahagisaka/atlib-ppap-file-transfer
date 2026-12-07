@@ -9,18 +9,31 @@ export interface UsageSqlClient {
 export interface UsageSqlPool { connect(): Promise<UsageSqlClient>; }
 export type UsageTransactionPrecondition =
   (client: UsageSqlClient, organizationId: string, periodId: string) => Promise<void>;
+export interface UsageTransactionOptions {
+  lockTimeoutMs?: number;
+  statementTimeoutMs?: number;
+}
 function payload<T>(rows: Record<string, unknown>[]): T | null { return rows[0] ? rows[0].payload as T : null; }
 
 /** All reads/writes include trusted org and period. Advisory lock covers initial creation too. */
 export class PgCommercialUsageStore implements UsageStore {
   private pool: UsageSqlPool; private precondition?: UsageTransactionPrecondition;
-  constructor(pool: UsageSqlPool, precondition?: UsageTransactionPrecondition) {
-    this.pool = pool; this.precondition = precondition;
+  private options: UsageTransactionOptions;
+  constructor(pool: UsageSqlPool, precondition?: UsageTransactionPrecondition, options: UsageTransactionOptions = {}) {
+    this.pool = pool; this.precondition = precondition; this.options = options;
   }
   async transaction<T>(org: string, periodId: string, work: (tx: UsageTransaction) => Promise<T>): Promise<T> {
     identifier(org); identifier(periodId); const c = await this.pool.connect();
     try {
       await c.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      if (this.options.lockTimeoutMs) {
+        integer(this.options.lockTimeoutMs, 'LOCK_TIMEOUT_MS', 1);
+        await c.query(`SET LOCAL lock_timeout='${this.options.lockTimeoutMs}ms'`);
+      }
+      if (this.options.statementTimeoutMs) {
+        integer(this.options.statementTimeoutMs, 'STATEMENT_TIMEOUT_MS', 1);
+        await c.query(`SET LOCAL statement_timeout='${this.options.statementTimeoutMs}ms'`);
+      }
       // Serialize all periods of one org to protect global transfer uniqueness and allowance updates.
       await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`send-usage:${org}`]);
       // Operational adapters may add a narrow, fail-closed target/provenance
