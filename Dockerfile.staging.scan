@@ -44,7 +44,11 @@ COPY --from=builder --chown=clamav:clamav /app/node_modules ./node_modules
 COPY --from=builder --chown=clamav:clamav /app/dist ./dist
 COPY --chown=clamav:clamav scan-entrypoint.sh ./scan-entrypoint.sh
 
-RUN chmod 0755 ./scan-entrypoint.sh
+# Cloud Build contexts can originate from Windows worktrees. Normalize the
+# shebang before execution so /bin/sh is never interpreted as /bin/sh\r.
+RUN sed -i 's/\r$//' ./scan-entrypoint.sh \
+    && head -n 1 ./scan-entrypoint.sh | grep -Fx '#!/bin/sh' \
+    && chmod 0755 ./scan-entrypoint.sh
 
 # The base image healthcheck probes clamd, but this Cloud Run service invokes
 # clamscan on each authenticated request and does not run clamd.
