@@ -17,6 +17,16 @@ USER root
 ENV NODE_ENV=production
 WORKDIR /app
 
+# Upgrade only the already-installed OpenSSL binaries reported by Artifact
+# Analysis, then retain the official ClamAV engine/signature checks below.
+RUN apt-get update \
+    && apt-get install -y --only-upgrade --no-install-recommends openssl libssl3t64 \
+    && for package in openssl libssl3t64; do \
+      test "$(dpkg-query -W -f='${source:Package}' "$package")" = "openssl"; \
+      dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge '3.5.10-1~deb13u1'; \
+    done \
+    && rm -rf /var/lib/apt/lists/*
+
 # Copy the Node 24 executable only; keep the ClamAV team’s engine, libraries
 # and signature database intact.
 COPY --from=node_runtime /usr/local/bin/node /usr/local/bin/node
