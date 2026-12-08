@@ -5,3 +5,6 @@ export const commercialHttpSerializers = {
       req.url?.startsWith('/api/d/') || req.url?.startsWith('/d/') ? '/recipient/[redacted]' : req.url?.split('?')[0]}),
   res: (res: {statusCode?: number}) => ({statusCode:res.statusCode}),
 };
+
+/** Commercial service errors expose a fixed code only; upstream SMTP details may contain identities. */
+export const commercialErrorContext = (code: string): {code:string} => ({code});

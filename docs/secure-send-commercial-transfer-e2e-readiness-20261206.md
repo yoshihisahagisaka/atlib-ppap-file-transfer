@@ -279,6 +279,34 @@ sender limit and `can_send=false`, then records separate reactivation/restop aud
 IDs. COMMIT response loss is reconciled read-only; usage and prior evidence remain
 unchanged.
 
+Use the existing provisioning CLI with a separate, protected retry manifest. The
+old STOPPED usage manifest is input-only and must remain byte-for-byte unchanged:
+
+```powershell
+$env:SECURE_SEND_REACTIVATION_OPERATION_ID = '<new retry operation UUID>'
+$env:SECURE_SEND_REACTIVATION_APPROVAL_REFERENCE = '<separate retry approval>'
+$env:SECURE_SEND_REACTIVATION_MANIFEST_PATH = '<new private retry manifest>'
+$env:SECURE_SEND_REACTIVATION_EXPIRES_AT = '<bounded ISO-8601 deadline>'
+
+$env:SECURE_SEND_USAGE_ACTION = 'initialize-after-stop'
+node scripts/validation/commercial-usage-fixture-provision.cjs
+$env:SECURE_SEND_USAGE_ACTION = 'reconcile-after-stop'
+node scripts/validation/commercial-usage-fixture-provision.cjs
+$env:SECURE_SEND_USAGE_ACTION = 'reactivate-after-stop'
+node scripts/validation/commercial-usage-fixture-provision.cjs
+
+# Always restore the stopped sender state inside the bounded window.
+$env:SECURE_SEND_USAGE_ACTION = 'restop-after-stop'
+node scripts/validation/commercial-usage-fixture-provision.cjs
+$env:SECURE_SEND_USAGE_ACTION = 'reconcile-after-stop'
+node scripts/validation/commercial-usage-fixture-provision.cjs
+```
+
+Judge the JSON `status`, not only the process exit code. A COMMIT outcome-unknown
+status permits only `reconcile-after-stop`; it never permits repeating the write.
+Reconciliation distinguishes no write, reactivated, and restopped evidence and
+fails closed on partial or foreign audit evidence.
+
 Read-only Staging inspection found one prior E2E group, with `revoked=0` and
 `expired=0`. Before a retry, revoke that group through the existing authorized
 product path while the bounded sender window is active. If that cannot be completed,
@@ -293,7 +321,9 @@ subject to the existing seven-day lifecycle.
 - Reuse the existing Download candidate; do not rebuild it.
 - Require immutable digests, Artifact Analysis success, CRITICAL 0 and no new HIGH.
 - Deploy new Scan/Upload candidates at 0%, adding only the approved Scan
-  `DOWNLOAD_BASE_URL`; then repeat the prior bounded traffic/IAP/CORS procedure under
+  `DOWNLOAD_BASE_URL=https://secure-send-download-stg-747923289662.asia-northeast1.run.app`
+  after confirming it equals the live Download service URL and the existing Upload
+  setting; then repeat the prior bounded traffic/IAP/CORS procedure under
   a separate E2E approval.
 
 No real mail, Cloud SQL mutation, build, deployment or traffic change is authorized

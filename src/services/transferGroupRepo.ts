@@ -144,7 +144,14 @@ export class TransferGroupRepo {
         WHERE id=$1 AND token_hash=$2 AND revoked_at IS NULL AND expires_at>now() FOR UPDATE`,[groupId,tokenHash]);
       const row=result.rows[0];
       if(!row) throw new Error('NOTIFICATION_GROUP_INVALID');
-      if(row.notified_at){await client.query('COMMIT');return{status:'skip',reason:'already_accepted'};}
+      if(row.notified_at){
+        const accepted=await client.query(`SELECT 1 FROM audit_logs accepted JOIN audit_logs started
+          ON started.id=(accepted.detail->>'attemptId')::uuid AND started.group_id=accepted.group_id
+          AND started.event='notification_started' AND started.actor='system'
+          WHERE accepted.group_id=$1 AND accepted.event='notification_accepted' LIMIT 1`,[groupId]);
+        await client.query('COMMIT');
+        return{status:'skip',reason:accepted.rowCount?'already_accepted':'already_started'};
+      }
       const prior=await client.query(`SELECT event FROM audit_logs WHERE group_id=$1
         AND event IN ('notification_started','notification_failed','notification_outcome_unknown','notification_accepted') LIMIT 1`,[groupId]);
       if(prior.rowCount){await client.query('COMMIT');return{status:'skip',reason:'already_started'};}
@@ -162,6 +169,16 @@ export class TransferGroupRepo {
       await client.query('COMMIT');
       return{status:'ready',envelope:{attemptId,group:toGroup(row),recipients:recipients.rows.map(r=>({email:r.email,kind:r.kind})),files:files.rows}};
     } catch(error) {try{await client.query('ROLLBACK');}catch{}throw error;} finally {client.release();}
+  }
+
+  /** Commercial success requires the accepted audit to reference its persisted start intent. */
+  async commercialNotificationAccepted(groupId: string): Promise<boolean> {
+    const result=await this.pool.query(`SELECT 1 FROM transfer_groups g
+      JOIN audit_logs accepted ON accepted.group_id=g.id AND accepted.event='notification_accepted'
+      JOIN audit_logs started ON started.id=(accepted.detail->>'attemptId')::uuid
+        AND started.group_id=g.id AND started.event='notification_started' AND started.actor='system'
+      WHERE g.id=$1 AND g.notified_at IS NOT NULL LIMIT 1`,[groupId]);
+    return (result.rowCount??0)>0;
   }
 
   /** SMTP acceptance is already known; this transaction atomically marks both group and audit evidence. */

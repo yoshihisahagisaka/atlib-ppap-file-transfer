@@ -161,6 +161,16 @@ export function createUploadRouter(
       return;
     }
 
+    if (commercial) {
+      const stillScanning=await transferRepo.countScanningInGroup(parsed.data.groupId);
+      if(stillScanning===0){
+        const clean=await transferRepo.findCleanInGroup(parsed.data.groupId);
+        if(clean.length>0 && !(await commercialGroupNotified(parsed.data.groupId))){
+          res.status(409).json({error:'notification_not_confirmed'});return;
+        }
+      }
+    }
+
     res.json({ ok: true });
   }));
 

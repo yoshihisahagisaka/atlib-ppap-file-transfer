@@ -1,4 +1,4 @@
-import { commercialHttpSerializers } from './lib/commercialHttpLogging';
+import { commercialErrorContext, commercialHttpSerializers } from './lib/commercialHttpLogging';
 import express from 'express';
 import pinoHttp from 'pino-http';
 import pino from 'pino';
@@ -73,7 +73,7 @@ async function main(): Promise<void> {
       );
       res.status(200).send('ok');
     } catch (err) {
-      logger.error({ err }, 'Scan failed');
+      logger.error(config.commercial ? commercialErrorContext('SCAN_PROCESSING_FAILED') : { err }, 'Scan failed');
       res.status(500).send('scan failed');
     }
   });
