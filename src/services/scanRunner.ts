@@ -129,9 +129,10 @@ export async function scanUploadedObject(
 async function maybeSendGroupNotification(deps: ScanDeps, group: ScanGroupContext, logger: pino.Logger): Promise<void> {
   const { config, transferRepo, transferGroupRepo, mailer } = deps;
 
-  const stillScanning = await transferRepo.countScanningInGroup(group.groupId);
-  if (stillScanning > 0) {
-    logger.info({ groupId: group.groupId, stillScanning }, 'Group not fully scanned yet; not notifying');
+  const incomplete = config.commercial ? await transferRepo.countIncompleteInGroup(group.groupId) :
+    await transferRepo.countScanningInGroup(group.groupId);
+  if (incomplete > 0) {
+    logger.info({ groupId: group.groupId, incomplete }, 'Group not fully scanned yet; not notifying');
     return;
   }
 

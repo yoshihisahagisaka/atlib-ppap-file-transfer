@@ -224,7 +224,7 @@ test('connected upload completes real-size quota once and retries scan failure w
  await usage.reserve(principal,'month',{requestId:id,groupId:id,transferId:id,bytes:100});
  const bridge={complete:()=>usage.complete(principal,'month',id)};
  const app=base();app.use((q,_r,n)=>{q.userEmail=identity.email;n();});
- app.use(createUploadRouter({findById:async()=>({id,groupId:id,senderEmail:identity.email,status,storageObject:'object'}),findCleanInGroup:async()=>status==='clean'?[{id}]:[],countScanningInGroup:async()=>status==='scanning'?1:0,markUploaded:async()=>{throw Error('Legacy update forbidden');}},audit,{},config,bridge,async()=>true,
+ app.use(createUploadRouter({findById:async()=>({id,groupId:id,senderEmail:identity.email,status,storageObject:'object'}),findCleanInGroup:async()=>status==='clean'?[{id}]:[],countIncompleteInGroup:async()=>status==='scanning'?1:0,markUploaded:async()=>{throw Error('Legacy update forbidden');}},audit,{},config,bridge,async()=>true,
   async()=>{scans++;if(scans===1)throw Error('Simulated scan failure');status='clean';},async()=>notified));errors(app);
  await http(app,async url=>{
   const path=url+'/'+id+'/complete',body={groupId:id,groupToken:'test-token'};
@@ -236,10 +236,10 @@ test('connected upload completes real-size quota once and retries scan failure w
  assert.equal(commits,1);assert.equal(scans,2);const u=await usage.usage(principal,'month');assert.equal(u.period.consumedBytes,100);assert.equal(u.period.reservedBytes,0);assert.equal(u.sendingRestricted,true);
 });
 
-test('commercial multi-file intermediate completion succeeds while another file is still scanning',async()=>{
- const transfer={id,groupId:id,senderEmail:identity.email,status:'scanning',storageObject:'object'},app=base();app.use((q,_r,n)=>{q.userEmail=identity.email;n();});
- app.use(createUploadRouter({findById:async()=>transfer,findCleanInGroup:async()=>[{id}],countScanningInGroup:async()=>1},audit,{},config,{complete:async()=>({bytes:1})},async()=>true,async()=>{},async()=>false));errors(app);
- await http(app,async url=>{const r=await fetch(url+'/'+id+'/complete',json({groupId:id,groupToken:'test-token'}));assert.equal(r.status,200);});
+for(const remaining of ['pending_upload','scanning'])test(`commercial multi-file intermediate completion succeeds while another file is ${remaining}`,async()=>{
+ const transfer={id,groupId:id,senderEmail:identity.email,status:'clean',storageObject:'object'},app=base();app.use((q,_r,n)=>{q.userEmail=identity.email;n();});
+ app.use(createUploadRouter({findById:async()=>transfer,findCleanInGroup:async()=>[{id}],countIncompleteInGroup:async()=>1},audit,{},config,{complete:async()=>({bytes:1})},async()=>true,async()=>{throw Error('terminal retry must not rescan');},async()=>false));errors(app);
+ await http(app,async url=>{const r=await fetch(url+'/'+id+'/complete',json({groupId:id,groupToken:'test-token',remaining}));assert.equal(r.status,200);});
 });
 
 test('commercial error context never includes upstream SMTP identity or response details',()=>{const {commercialErrorContext}=require('../dist/lib/commercialHttpLogging');const secret='recipient@example.invalid 550 rejected';const value=commercialErrorContext('SCAN_PROCESSING_FAILED',new Error(secret));assert.deepEqual(value,{code:'SCAN_PROCESSING_FAILED'});assert.equal(JSON.stringify(value).includes(secret),false);});

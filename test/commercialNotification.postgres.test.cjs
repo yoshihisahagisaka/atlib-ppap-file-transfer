@@ -10,7 +10,7 @@ else{
   const parsed=new URL(url);assert.equal(parsed.pathname,'/send_commercial_usage_test');assert.equal(parsed.username,'send_migrator');
   const runtimeParsed=new URL(runtimeUrl);assert.equal(runtimeParsed.pathname,'/send_commercial_usage_test');assert.equal(runtimeParsed.username,'send_runtime');
   const pool=new Pool({connectionString:url,max:8}),runtimePool=new Pool({connectionString:runtimeUrl,max:8});
-  const {TransferGroupRepo,NotificationCommitOutcomeUnknown}=require('../dist/services/transferGroupRepo.js');
+  const {TransferGroupRepo,NotificationCommitOutcomeUnknown}=require('../dist/services/transferGroupRepo.js');const {TransferRepo}=require('../dist/services/transferRepo.js');
   const group='88888888-8888-4888-8888-888888888888',transfer='99999999-9999-4999-8999-999999999999',org='11111111-1111-4111-8111-111111111111',user='22222222-2222-4222-8222-222222222222',tokenHash='a'.repeat(64);
   before(async()=>{const m=(await pool.query("SELECT current_database() database,current_user role,current_setting('server_version_num')::int version,(SELECT count(*)::int FROM schema_migrations) ledger")).rows[0],r=(await runtimePool.query('SELECT current_user role')).rows[0];assert.deepEqual({database:m.database,role:m.role,ledger:m.ledger},{database:'send_commercial_usage_test',role:'send_migrator',ledger:9});assert.equal(r.role,'send_runtime');assert.ok(Number(m.version)>=170000&&Number(m.version)<180000);});
   after(async()=>{await runtimePool.end();await pool.end();});
@@ -55,4 +55,5 @@ else{
     assert.deepEqual(state,{notified:true,accepted:1});assert.equal((await repo.beginNotification(group,tokenHash,randomUUID())).reason,'already_accepted');
   });
   test('legacy notified_at claim without matching start and accepted audits is never commercial success',async()=>{await pool.query('UPDATE transfer_groups SET notified_at=now() WHERE id=$1',[group]);const repo=new TransferGroupRepo(runtimePool);assert.equal(await repo.commercialNotificationAccepted(group),false);assert.equal((await repo.beginNotification(group,tokenHash,randomUUID())).reason,'already_started');});
+  test('commercial incomplete predicate counts pending_upload and scanning but not clean or infected under runtime ACL',async()=>{const repo=new TransferRepo(runtimePool);assert.equal(await repo.countIncompleteInGroup(group),0);await pool.query("UPDATE transfers SET status='pending_upload' WHERE id=$1",[transfer]);assert.equal(await repo.countIncompleteInGroup(group),1);await pool.query("UPDATE transfers SET status='scanning' WHERE id=$1",[transfer]);assert.equal(await repo.countIncompleteInGroup(group),1);await pool.query("UPDATE transfers SET status='infected' WHERE id=$1",[transfer]);assert.equal(await repo.countIncompleteInGroup(group),0);});
 }

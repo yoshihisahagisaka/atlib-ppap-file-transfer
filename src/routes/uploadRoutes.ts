@@ -129,6 +129,8 @@ export function createUploadRouter(
     });
 
     if (commercial && (transfer.status === 'clean' || transfer.status === 'infected')) {
+      const incomplete=await transferRepo.countIncompleteInGroup(parsed.data.groupId);
+      if(incomplete>0){res.json({ok:true});return;}
       const clean=await transferRepo.findCleanInGroup(parsed.data.groupId);
       if(clean.length>0 && !(await commercialGroupNotified(parsed.data.groupId))){
         res.status(409).json({error:'notification_not_confirmed'});return;
@@ -162,8 +164,8 @@ export function createUploadRouter(
     }
 
     if (commercial) {
-      const stillScanning=await transferRepo.countScanningInGroup(parsed.data.groupId);
-      if(stillScanning===0){
+      const incomplete=await transferRepo.countIncompleteInGroup(parsed.data.groupId);
+      if(incomplete===0){
         const clean=await transferRepo.findCleanInGroup(parsed.data.groupId);
         if(clean.length>0 && !(await commercialGroupNotified(parsed.data.groupId))){
           res.status(409).json({error:'notification_not_confirmed'});return;
