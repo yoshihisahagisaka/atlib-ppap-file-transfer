@@ -7,6 +7,7 @@ const { CommercialGcs } = require('../src/services/commercialGcs.ts');
 const { PgCommercialUsageStore } = require('../src/services/pgCommercialUsageStore.ts');
 const { createUsageAdminNotifier } = require('../src/services/commercialUsageNotifications.ts');
 const { processUsageWork, discoverUsageWork } = require('../src/services/commercialUsageJobs.ts');
+const { requireCommercialScanDownloadOrigin } = require('../src/config.ts');
 const { MemoryUsageStore } = require('./support/usageHarness.cjs');
 const GB = 1_000_000_000, DAY = 86400000;
 const worker = { actorId: 'worker', permissions: ['usage:process'] };
@@ -221,4 +222,28 @@ test('existing Mailer usage adapter sends minimal notification; OTP path retains
     await commercial.sendInfectedNotice('sender@example.test','fixture.txt');assert.match(fake.messages[6].subject,/Secure Send/);
     await commercial.sendStaffAlert('staff@example.test','alert','body');assert.match(fake.messages[7].subject,/Secure Send/);assert.doesNotMatch(fake.messages[7].subject,/PPAP/);
   } finally {hook.deregister()}
+});
+
+test('commercial scan requires an exact HTTPS non-tag download origin while legacy mode is unchanged',()=>{
+  const commercial={origin:'https://upload.example.test'};
+  assert.equal(requireCommercialScanDownloadOrigin({commercial,downloadBaseUrl:'https://download.example.test'}),'https://download.example.test');
+  for(const value of [undefined,'http://download.example.test','https://user:pass@download.example.test','https://download.example.test/path','https://download.example.test?x=1','https://phase---download.example.test'])
+    assert.throws(()=>requireCommercialScanDownloadOrigin({commercial,downloadBaseUrl:value}),/DOWNLOAD_BASE_URL/);
+  assert.equal(requireCommercialScanDownloadOrigin({commercial:undefined,downloadBaseUrl:undefined}),undefined);
+});
+
+test('commercial mail requires every planned To and CC recipient to be accepted',async()=>{
+  const {registerHooks}=require('node:module'),{pathToFileURL}=require('node:url');
+  const fake=require('./support/fakeNodemailer.cjs');fake.messages.length=0;fake.nextError=null;fake.nextResult=null;
+  const hook=registerHooks({resolve(specifier,context,next){return specifier==='nodemailer'?{url:pathToFileURL(require.resolve('./support/fakeNodemailer.cjs')).href,shortCircuit:true}:next(specifier,context)}});
+  try{
+    const {Mailer}=require('../src/services/mailer.ts');
+    const mailer=new Mailer({host:'invalid.example.test',port:587,user:'fixture',password:'fixture',from:'sender@example.test'},true);
+    const notice={to:['to@example.test'],cc:['cc@example.test'],senderEmail:'sender@example.test',senderName:'Sender',note:null,expiresAt:new Date('2026-12-08T00:00:00Z'),downloadUrl:'https://download.example.test/d/token',files:[{filename:'fixture.txt'}]};
+    fake.nextResult={accepted:['to@example.test'],rejected:['cc@example.test']};
+    await assert.rejects(mailer.sendGroupDownloadLinkNotice(notice),/SMTP_PARTIAL_ACCEPTANCE/);
+    fake.nextResult={};await assert.rejects(mailer.sendGroupDownloadLinkNotice(notice),/SMTP_OUTCOME_UNKNOWN/);
+    fake.nextResult={accepted:['to@example.test','cc@example.test'],rejected:[]};
+    assert.deepEqual(await mailer.sendGroupDownloadLinkNotice(notice),{acceptedCount:2});
+  }finally{hook.deregister();fake.nextResult=null;fake.nextError=null;}
 });

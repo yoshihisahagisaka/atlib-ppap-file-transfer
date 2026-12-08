@@ -29,6 +29,7 @@ export function createUploadRouter(
   commercial?: CommercialSendConnection,
   commercialGroupToken: (id: string, token: string) => Promise<boolean> = async () => false,
   scan: typeof requestScan = requestScan,
+  commercialGroupNotified: (id: string) => Promise<boolean> = async () => false,
 ) {
   const router = Router();
 
@@ -128,6 +129,10 @@ export function createUploadRouter(
     });
 
     if (commercial && (transfer.status === 'clean' || transfer.status === 'infected')) {
+      const clean=await transferRepo.findCleanInGroup(parsed.data.groupId);
+      if(clean.length>0 && !(await commercialGroupNotified(parsed.data.groupId))){
+        res.status(409).json({error:'notification_not_confirmed'});return;
+      }
       res.json({ok:true}); return;
     }
     if (!config.scanServiceUrl) {

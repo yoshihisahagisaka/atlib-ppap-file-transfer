@@ -29,8 +29,8 @@ export interface Config {
   // 空配列の場合、upload-server.ts は本番(NODE_ENV=production)では起動時エラーで落ちる。
   // ローカル開発時はIAPヘッダを付与できないため未設定のまま起動し、ダミーユーザーで動作確認する。
   iapAudiences: string[];
-  // 例: https://files.atlib.jp (社外向け、公開)。upload-serviceが通知メール内のリンク生成に使う。
-  // download-service/scan jobでは未使用のため任意項目とし、upload-server.ts側で起動時に必須チェックする。
+  // Recipient-facing origin used in download links. Commercial scan validates it
+  // before listening because scan composes and sends the notification.
   downloadBaseUrl?: string;
   // ウイルススキャンサービス(ppap-virus-scan)のURL。upload-serviceが/completeでの同期スキャン
   // 呼び出しに使う。download-service/scan-server自身では未使用のため任意項目。
@@ -67,6 +67,19 @@ async function resolveSecret(
 
 function required(name: string, value: string | undefined): string {
   if (!value) throw new Error(`Missing required config value: ${name}`);
+  return value;
+}
+
+/** Commercial scan fails closed before listen if it cannot form a safe recipient link. */
+export function requireCommercialScanDownloadOrigin(config: Pick<Config,'commercial'|'downloadBaseUrl'>): string | undefined {
+  if (!config.commercial) return config.downloadBaseUrl;
+  const value=required('DOWNLOAD_BASE_URL',config.downloadBaseUrl);
+  let url: URL;
+  try { url=new URL(value); } catch { throw new Error('Invalid DOWNLOAD_BASE_URL origin'); }
+  if (url.protocol!=='https:' || url.origin!==value || url.username || url.password ||
+      url.pathname!=='/' || url.search || url.hash || url.hostname.includes('---')) {
+    throw new Error('Invalid DOWNLOAD_BASE_URL origin');
+  }
   return value;
 }
 

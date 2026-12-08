@@ -72,7 +72,7 @@ export function mountCommercialUpload(app: Express, pool: Pool, storage: Storage
     const groups=new TransferGroupRepo(pool,scope);
     return createUploadRouter(new TransferRepo(pool,scope),audit,storage,config,connection(principal),async(id,token)=>{
       const g=await groups.findById(id);return !!g && safeEqual(g.tokenHash,hashDownloadToken(token));
-    })(req,res,next);
+    },undefined,async id=>Boolean((await groups.findById(id))?.notifiedAt))(req,res,next);
   });
   app.use('/api/transfer-groups',createRateLimiter({windowMs:60000,maxRequests:30}),(req,res,next)=>{
     const principal=req.sendPrincipal!;

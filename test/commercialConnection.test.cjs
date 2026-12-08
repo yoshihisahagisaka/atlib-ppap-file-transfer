@@ -211,7 +211,7 @@ test('GCS SDK bridge passes signed headers, pinned scan read and generation-cond
 
 test('connected upload completes real-size quota once and retries scan failure without legacy markUploaded',async()=>{
  const {MemoryUsageStore}=require('./support/usageHarness.cjs');const memory=new MemoryUsageStore();
- let status='pending_upload',commits=0,scans=0;
+ let status='pending_upload',commits=0,scans=0,notified=false;
  const at=Date.now(),transfer={organizationId:org,senderUserId:user,groupId:id,transferId:id,objectName:'object',createdAt:at,accessExpiresAt:at+86400000};
  const store={transaction:(o,p,work)=>memory.transaction(o,p,tx=>{
   tx.transferScope=async()=>transfer;
@@ -224,13 +224,14 @@ test('connected upload completes real-size quota once and retries scan failure w
  await usage.reserve(principal,'month',{requestId:id,groupId:id,transferId:id,bytes:100});
  const bridge={complete:()=>usage.complete(principal,'month',id)};
  const app=base();app.use((q,_r,n)=>{q.userEmail=identity.email;n();});
- app.use(createUploadRouter({findById:async()=>({id,groupId:id,senderEmail:identity.email,status,storageObject:'object'}),markUploaded:async()=>{throw Error('Legacy update forbidden');}},audit,{},config,bridge,async()=>true,
-  async()=>{scans++;if(scans===1)throw Error('Simulated scan failure');status='clean';}));errors(app);
+ app.use(createUploadRouter({findById:async()=>({id,groupId:id,senderEmail:identity.email,status,storageObject:'object'}),findCleanInGroup:async()=>status==='clean'?[{id}]:[],markUploaded:async()=>{throw Error('Legacy update forbidden');}},audit,{},config,bridge,async()=>true,
+  async()=>{scans++;if(scans===1)throw Error('Simulated scan failure');status='clean';},async()=>notified));errors(app);
  await http(app,async url=>{
   const path=url+'/'+id+'/complete',body={groupId:id,groupToken:'test-token'};
   assert.equal((await fetch(path,json(body))).status,502);
   assert.equal((await fetch(path,json(body))).status,200);
-  assert.equal((await fetch(path,json(body))).status,200);
+  const pending=await fetch(path,json(body));assert.equal(pending.status,409);assert.deepEqual(await pending.json(),{error:'notification_not_confirmed'});
+  notified=true;assert.equal((await fetch(path,json(body))).status,200);
  });
  assert.equal(commits,1);assert.equal(scans,2);const u=await usage.usage(principal,'month');assert.equal(u.period.consumedBytes,100);assert.equal(u.period.reservedBytes,0);assert.equal(u.sendingRestricted,true);
 });

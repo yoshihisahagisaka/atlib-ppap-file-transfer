@@ -230,3 +230,71 @@ evidence capture. Any unknown COMMIT state is reconciled before another mutation
 neither registration nor deletion is retried. The sender must finish at
 `can_send=false`, prior traffic at 100%, and all temporary access removed. This plan
 does not authorize any of those operations.
+
+## Notification recovery gate after the 2026-12-08 E2E STOP
+
+The first real transfer proved signed PUT, exact generation, 178-byte usage
+commitment, zero reserved bytes and ClamAV clean. Recipient mail was not attempted:
+both the old and candidate Scan revisions lacked `DOWNLOAD_BASE_URL`. The former
+implementation also set `notified_at` before checking that setting. That row is not
+mail-acceptance evidence and must never be reset or resent.
+
+For commercial Scan, startup now requires `DOWNLOAD_BASE_URL` to be one exact HTTPS
+origin. Credentials, paths, query strings, fragments and Cloud Run tag hosts are
+rejected before the HTTP listener starts. The next Staging Scan revision must set:
+
+`https://secure-send-download-stg-747923289662.asia-northeast1.run.app`
+
+The deployment preflight must compare that value with the existing Download normal
+service URL and Upload configuration. Environment mutation, image build and deploy
+remain separate approvals.
+
+Commercial notification uses existing `transfer_groups` and `audit_logs` only:
+
+1. Lock the group row in a short transaction and verify the token hash, unrevoked and
+   unexpired group, no pending/scanning transfer, at least one clean transfer, and at
+   least one To recipient.
+2. Refuse automatic retry if `notified_at` or any notification intent/terminal audit
+   already exists. Otherwise persist one UUID `notification_started` intent and
+   commit before SMTP.
+3. Require SMTP acceptance of every planned To and CC address. Rejection/partial
+   acceptance records `notification_failed`; an ambiguous response records
+   `notification_outcome_unknown`. Neither state is retried automatically.
+4. Only after full SMTP acceptance, lock the group again and atomically set
+   `notified_at` with `notification_accepted`. A lost COMMIT response requires
+   read-only reconciliation of both fields. SMTP acceptance is not inbox delivery,
+   and SMTP plus PostgreSQL is not claimed to be exactly-once.
+
+Commercial `/complete` retry returns `409 notification_not_confirmed` when clean
+files exist but acceptance is not confirmed. The all-infected and legacy internal
+flows retain their prior behavior.
+
+### Reusing the stopped E2E fixture
+
+Do not apply the allowance again or edit the prior STOPPED manifest. A separately
+approved retry operation uses the existing allowance, assignment, 178-byte usage and
+audits. Under the existing organization advisory lock and organization/user/
+membership row locks it verifies the old activation and stop audits, current period,
+sender limit and `can_send=false`, then records separate reactivation/restop audit
+IDs. COMMIT response loss is reconciled read-only; usage and prior evidence remain
+unchanged.
+
+Read-only Staging inspection found one prior E2E group, with `revoked=0` and
+`expired=0`. Before a retry, revoke that group through the existing authorized
+product path while the bounded sender window is active. If that cannot be completed,
+STOP; do not update `revoked_at` or `notified_at` directly. The GCS object remains
+subject to the existing seven-day lifecycle.
+
+### Next build and bounded deployment
+
+- Build and scan **Scan** because startup validation and notification processing
+  changed.
+- Build and scan **Upload** because commercial `/complete` retry semantics changed.
+- Reuse the existing Download candidate; do not rebuild it.
+- Require immutable digests, Artifact Analysis success, CRITICAL 0 and no new HIGH.
+- Deploy new Scan/Upload candidates at 0%, adding only the approved Scan
+  `DOWNLOAD_BASE_URL`; then repeat the prior bounded traffic/IAP/CORS procedure under
+  a separate E2E approval.
+
+No real mail, Cloud SQL mutation, build, deployment or traffic change is authorized
+by this recovery section.

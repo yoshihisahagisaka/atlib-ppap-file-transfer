@@ -42,6 +42,15 @@ export interface CreateTransferGroupInput {
   maxDownloads: number;
 }
 
+export interface NotificationEnvelope {
+  attemptId: string;
+  group: TransferGroup;
+  recipients: GroupRecipient[];
+  files: Array<{filename: string}>;
+}
+export type NotificationStart = {status:'ready';envelope:NotificationEnvelope}|{status:'skip';reason:'already_started'|'already_accepted'|'files_pending'|'no_clean_files'};
+export class NotificationCommitOutcomeUnknown extends Error { constructor(){super('NOTIFICATION_COMMIT_OUTCOME_UNKNOWN');} }
+
 /**
  * 1回のフォーム送信(1〜複数ファイル)を表すエンティティ。ダウンロードURL・OTP認証・期限・DL回数は
  * ここに一本化されており、受信者はグループ単位で1つのリンク・1回のOTP認証で全ファイルにアクセスする。
@@ -126,16 +135,80 @@ export class TransferGroupRepo {
     return rows.map(toGroup);
   }
 
-  /**
-   * 統合通知メールの送信権を排他的に獲得する。既に他のリクエストが獲得済みならfalseを返す
-   * (グループ内の複数ファイルのスキャンがほぼ同時に完了した場合の二重送信防止)。
-   */
+  /** Persist one notification intent under the group row lock; SMTP is never called inside this transaction. */
+  async beginNotification(groupId: string, tokenHash: string, attemptId: string): Promise<NotificationStart> {
+    const client=await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result=await client.query<TransferGroupRow>(`SELECT * FROM transfer_groups
+        WHERE id=$1 AND token_hash=$2 AND revoked_at IS NULL AND expires_at>now() FOR UPDATE`,[groupId,tokenHash]);
+      const row=result.rows[0];
+      if(!row) throw new Error('NOTIFICATION_GROUP_INVALID');
+      if(row.notified_at){await client.query('COMMIT');return{status:'skip',reason:'already_accepted'};}
+      const prior=await client.query(`SELECT event FROM audit_logs WHERE group_id=$1
+        AND event IN ('notification_started','notification_failed','notification_outcome_unknown','notification_accepted') LIMIT 1`,[groupId]);
+      if(prior.rowCount){await client.query('COMMIT');return{status:'skip',reason:'already_started'};}
+      const files=await client.query<{filename:string}>(`SELECT original_filename filename FROM transfers
+        WHERE group_id=$1 AND status='clean' ORDER BY created_at,id`,[groupId]);
+      const pending=await client.query(`SELECT 1 FROM transfers WHERE group_id=$1
+        AND status IN ('pending_upload','scanning') LIMIT 1`,[groupId]);
+      if(pending.rowCount){await client.query('COMMIT');return{status:'skip',reason:'files_pending'};}
+      if(!files.rowCount){await client.query('COMMIT');return{status:'skip',reason:'no_clean_files'};}
+      const recipients=await client.query<{email:string;kind:'to'|'cc'}>(`SELECT email,kind FROM transfer_group_recipients
+        WHERE group_id=$1 ORDER BY kind,email`,[groupId]);
+      if(!recipients.rows.some(r=>r.kind==='to')) throw new Error('NOTIFICATION_TO_REQUIRED');
+      await client.query(`INSERT INTO audit_logs(id,transfer_id,group_id,event,actor,ip_address,detail)
+        VALUES($1,NULL,$2,'notification_started','system',NULL,$3)`,[attemptId,groupId,JSON.stringify({attemptId})]);
+      await client.query('COMMIT');
+      return{status:'ready',envelope:{attemptId,group:toGroup(row),recipients:recipients.rows.map(r=>({email:r.email,kind:r.kind})),files:files.rows}};
+    } catch(error) {try{await client.query('ROLLBACK');}catch{}throw error;} finally {client.release();}
+  }
+
+  /** SMTP acceptance is already known; this transaction atomically marks both group and audit evidence. */
+  async acceptNotification(groupId: string, attemptId: string, acceptedCount: number): Promise<void> {
+    const client=await this.pool.connect();let phase:'before'|'transaction'|'commit-sent'|'committed'='before';
+    try {
+      await client.query('BEGIN');phase='transaction';
+      const group=await client.query('SELECT notified_at FROM transfer_groups WHERE id=$1 FOR UPDATE',[groupId]);
+      if(group.rowCount!==1 || group.rows[0].notified_at) throw new Error('NOTIFICATION_ACCEPT_STATE_INVALID');
+      const started=await client.query(`SELECT 1 FROM audit_logs WHERE id=$1 AND group_id=$2
+        AND event='notification_started' AND actor='system'`,[attemptId,groupId]);
+      const terminal=await client.query(`SELECT 1 FROM audit_logs WHERE group_id=$1
+        AND event IN ('notification_failed','notification_outcome_unknown','notification_accepted') LIMIT 1`,[groupId]);
+      if(started.rowCount!==1 || terminal.rowCount) throw new Error('NOTIFICATION_ACCEPT_STATE_INVALID');
+      await client.query('UPDATE transfer_groups SET notified_at=now() WHERE id=$1 AND notified_at IS NULL',[groupId]);
+      await client.query(`INSERT INTO audit_logs(transfer_id,group_id,event,actor,ip_address,detail)
+        VALUES(NULL,$1,'notification_accepted','system',NULL,$2)`,[groupId,JSON.stringify({attemptId,acceptedCount})]);
+      phase='commit-sent';await client.query('COMMIT');phase='committed';
+    } catch(error) {
+      if(phase==='commit-sent') throw new NotificationCommitOutcomeUnknown();
+      if(phase==='transaction')try{await client.query('ROLLBACK');}catch{}
+      throw error;
+    } finally {client.release();}
+  }
+
+  /** A started attempt is terminal and never retried automatically, even when SMTP outcome is unknown. */
+  async recordNotificationOutcome(groupId: string, attemptId: string,
+    event: 'notification_failed'|'notification_outcome_unknown', code: string): Promise<void> {
+    const client=await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const group=await client.query('SELECT notified_at FROM transfer_groups WHERE id=$1 FOR UPDATE',[groupId]);
+      const started=await client.query(`SELECT 1 FROM audit_logs WHERE id=$1 AND group_id=$2 AND event='notification_started'`,[attemptId,groupId]);
+      const terminal=await client.query(`SELECT 1 FROM audit_logs WHERE group_id=$1
+        AND event IN ('notification_failed','notification_outcome_unknown','notification_accepted') LIMIT 1`,[groupId]);
+      if(group.rowCount!==1 || group.rows[0].notified_at || started.rowCount!==1) throw new Error('NOTIFICATION_OUTCOME_STATE_INVALID');
+      if(!terminal.rowCount)await client.query(`INSERT INTO audit_logs(transfer_id,group_id,event,actor,ip_address,detail)
+        VALUES(NULL,$1,$2,'system',NULL,$3)`,[groupId,event,JSON.stringify({attemptId,code})]);
+      await client.query('COMMIT');
+    } catch(error){try{await client.query('ROLLBACK');}catch{}throw error;}finally{client.release();}
+  }
+
+  /** Legacy internal-mode claim. Commercial mode uses begin/accept notification evidence instead. */
   async claimForNotification(groupId: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(
-      'UPDATE transfer_groups SET notified_at = now() WHERE id = $1 AND notified_at IS NULL',
-      [groupId],
-    );
-    return (rowCount ?? 0) > 0;
+    const {rowCount}=await this.pool.query(
+      'UPDATE transfer_groups SET notified_at=now() WHERE id=$1 AND notified_at IS NULL',[groupId]);
+    return (rowCount??0)>0;
   }
 
   async incrementDownload(id: string): Promise<void> {

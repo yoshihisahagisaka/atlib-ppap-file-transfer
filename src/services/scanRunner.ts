@@ -2,13 +2,15 @@ import { spawn } from 'child_process';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
+import { randomUUID } from 'crypto';
 import type pino from 'pino';
 import type { Config } from '../config';
 import type { TransferRepo } from './transferRepo';
 import type { TransferGroupRepo } from './transferGroupRepo';
 import type { AuditLogRepo } from './auditLogRepo';
 import type { StorageService } from './storageService';
-import type { Mailer } from './mailer';
+import { MailAcceptanceError, type Mailer } from './mailer';
+import { hashDownloadToken } from './tokenService';
 
 async function runClamscan(filePath: string): Promise<{ infected: boolean; output: string }> {
   return new Promise((resolve, reject) => {
@@ -72,6 +74,7 @@ export async function scanUploadedObject(
     logger.info({ transferId: transfer.id, status: transfer.status }, 'Transfer not awaiting scan; skipping');
     return;
   }
+  if (group && transfer.groupId !== group.groupId) throw new Error('SCAN_GROUP_MISMATCH');
 
   const tmpDir = await mkdtemp(path.join(tmpdir(), 'ppap-scan-'));
   const localPath = path.join(tmpDir, 'payload');
@@ -132,12 +135,6 @@ async function maybeSendGroupNotification(deps: ScanDeps, group: ScanGroupContex
     return;
   }
 
-  const claimed = await transferGroupRepo.claimForNotification(group.groupId);
-  if (!claimed) {
-    logger.info({ groupId: group.groupId }, 'Group notification already claimed by another request; skipping');
-    return;
-  }
-
   const cleanTransfers = await transferRepo.findCleanInGroup(group.groupId);
   if (cleanTransfers.length === 0) {
     logger.info({ groupId: group.groupId }, 'All files in group were infected; no recipient notification to send');
@@ -146,6 +143,11 @@ async function maybeSendGroupNotification(deps: ScanDeps, group: ScanGroupContex
   if (!config.downloadBaseUrl) {
     logger.warn({ groupId: group.groupId }, 'Skipping group notification: DOWNLOAD_BASE_URL is not configured');
     return;
+  }
+
+  if (!config.commercial) {
+    const claimed=await transferGroupRepo.claimForNotification(group.groupId);
+    if(!claimed){logger.info({groupId:group.groupId},'Group notification already claimed by another request; skipping');return;}
   }
 
   const groupInfo = await transferGroupRepo.findById(group.groupId);
@@ -159,15 +161,46 @@ async function maybeSendGroupNotification(deps: ScanDeps, group: ScanGroupContex
   const cc = recipients.filter((r) => r.kind === 'cc').map((r) => r.email);
 
   const downloadUrl = `${config.downloadBaseUrl}/d/${group.token}`;
-  await mailer.sendGroupDownloadLinkNotice({
-    to,
-    cc,
-    senderEmail: groupInfo.senderEmail,
-    senderName: groupInfo.senderName ?? groupInfo.senderEmail,
-    note: groupInfo.recipientNote,
-    expiresAt: groupInfo.expiresAt,
-    downloadUrl,
-    files: cleanTransfers.map((t) => ({ filename: t.originalFilename })),
-  });
-  logger.info({ groupId: group.groupId, fileCount: cleanTransfers.length }, 'Group notification sent');
+  if (!config.commercial) {
+    await mailer.sendGroupDownloadLinkNotice({
+      to,cc,senderEmail:groupInfo.senderEmail,senderName:groupInfo.senderName??groupInfo.senderEmail,
+      note:groupInfo.recipientNote,expiresAt:groupInfo.expiresAt,downloadUrl,
+      files:cleanTransfers.map(t=>({filename:t.originalFilename})),
+    });
+    logger.info({groupId:group.groupId,fileCount:cleanTransfers.length},'Group notification sent');
+    return;
+  }
+
+  const attemptId=randomUUID();
+  const start=await transferGroupRepo.beginNotification(group.groupId,hashDownloadToken(group.token),attemptId);
+  if(start.status==='skip'){
+    logger.info({groupId:group.groupId,reason:start.reason},'Commercial group notification not started');
+    return;
+  }
+  const envelope=start.envelope;
+  const persistedTo=envelope.recipients.filter(r=>r.kind==='to').map(r=>r.email);
+  const persistedCc=envelope.recipients.filter(r=>r.kind==='cc').map(r=>r.email);
+  try {
+    const result=await mailer.sendGroupDownloadLinkNotice({
+      to:persistedTo,
+      cc:persistedCc,
+      senderEmail:envelope.group.senderEmail,
+      senderName:envelope.group.senderName??envelope.group.senderEmail,
+      note:envelope.group.recipientNote,
+      expiresAt:envelope.group.expiresAt,
+      downloadUrl,
+      files:envelope.files,
+    });
+    await transferGroupRepo.acceptNotification(group.groupId,attemptId,result.acceptedCount);
+  } catch(error) {
+    const responseCode=typeof error==='object'&&error!==null&&'responseCode' in error?Number(error.responseCode):0;
+    const definite=error instanceof MailAcceptanceError&&error.code==='SMTP_PARTIAL_ACCEPTANCE'||responseCode>=500&&responseCode<600;
+    const event=definite?'notification_failed':'notification_outcome_unknown';
+    const code=error instanceof MailAcceptanceError?error.code:definite?'SMTP_REJECTED':'SMTP_OR_DB_OUTCOME_UNKNOWN';
+    try {await transferGroupRepo.recordNotificationOutcome(group.groupId,attemptId,event,code);} catch {
+      logger.error({groupId:group.groupId,code:'NOTIFICATION_OUTCOME_RECORD_FAILED'},'Notification outcome requires reconciliation');
+    }
+    throw error;
+  }
+  logger.info({groupId:group.groupId,fileCount:envelope.files.length},'Group notification SMTP acceptance recorded');
 }

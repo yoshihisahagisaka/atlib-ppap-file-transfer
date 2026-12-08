@@ -1,6 +1,17 @@
 import nodemailer, { type Transporter } from 'nodemailer';
 import type { Config } from '../config';
 
+export class MailAcceptanceError extends Error {
+  readonly code: 'SMTP_PARTIAL_ACCEPTANCE'|'SMTP_OUTCOME_UNKNOWN';
+  constructor(code: 'SMTP_PARTIAL_ACCEPTANCE'|'SMTP_OUTCOME_UNKNOWN') { super(code);this.code=code; }
+}
+
+function address(value: unknown): string {
+  if (typeof value==='string') return value.trim().toLowerCase();
+  if (value && typeof value==='object' && 'address' in value && typeof value.address==='string') return value.address.trim().toLowerCase();
+  return '';
+}
+
 export class Mailer {
   private readonly transporter: Transporter;
   private readonly fromHeader: string;
@@ -36,7 +47,7 @@ export class Mailer {
     expiresAt: Date;
     downloadUrl: string;
     files: Array<{ filename: string }>;
-  }): Promise<void> {
+  }): Promise<{acceptedCount: number}> {
     const expiresLabel = params.expiresAt.toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' });
     const noteLine = params.note ? `\n添付メッセージ: ${params.note}\n` : '';
     const fileList = params.files.map((f) => `・${f.filename}`).join('\n');
@@ -69,7 +80,7 @@ export class Mailer {
       `ご自身のメールアドレスをダウンロードページで入力すると、その宛先に確認コードが届きます):\n` +
       `${params.downloadUrl}\n\n` +
       `※このメールに心当たりがない場合は破棄してください。返信は受け付けておりません。`;
-    await this.transporter.sendMail({
+    const info=await this.transporter.sendMail({
       from: this.fromHeader,
       replyTo: this.commercialMode ? params.senderEmail : undefined,
       to: params.to,
@@ -77,6 +88,15 @@ export class Mailer {
       subject,
       text: this.commercialMode ? commercialText : legacyText,
     });
+    const expected=new Set([...params.to,...params.cc].map(address).filter(Boolean));
+    const accepted=new Set((Array.isArray(info.accepted)?info.accepted:[]).map(address).filter(Boolean));
+    const rejected=(Array.isArray(info.rejected)?info.rejected:[]).map(address).filter(Boolean);
+    if (!this.commercialMode) return {acceptedCount:accepted.size};
+    if (accepted.size===0 && expected.size>0 && rejected.length===0) throw new MailAcceptanceError('SMTP_OUTCOME_UNKNOWN');
+    if (rejected.length>0 || accepted.size!==expected.size || [...expected].some(x=>!accepted.has(x))) {
+      throw new MailAcceptanceError('SMTP_PARTIAL_ACCEPTANCE');
+    }
+    return {acceptedCount:accepted.size};
   }
 
   async sendOtpCode(to: string, code: string, filename: string): Promise<void> {

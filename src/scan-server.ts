@@ -2,7 +2,7 @@ import { commercialHttpSerializers } from './lib/commercialHttpLogging';
 import express from 'express';
 import pinoHttp from 'pino-http';
 import pino from 'pino';
-import { loadConfig } from './config';
+import { loadConfig, requireCommercialScanDownloadOrigin } from './config';
 import { createPool } from './db/pool';
 import { TransferRepo } from './services/transferRepo';
 import { TransferGroupRepo } from './services/transferGroupRepo';
@@ -36,6 +36,7 @@ interface GcsEventBody {
 
 async function main(): Promise<void> {
   const config = await loadConfig();
+  requireCommercialScanDownloadOrigin(config);
   const logger = pino({ level: config.nodeEnv === 'production' ? 'info' : 'debug' });
 
   const pool = createPool(config);
