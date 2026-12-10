@@ -198,6 +198,19 @@ test('recipient OTP/download remains available independently of exhausted sendin
  assert.equal(calls[0][3],'9007199254740993');assert.equal(calls[0][4],deadline);assert.equal(calls[1],'count');
 });
 
+test('CC recipient cannot issue an OTP or trigger mail/audit side effects',async()=>{
+  let issued=0,mailed=0,audited=0;
+  const group={id,expiresAt:new Date(Date.now()+30000),revokedAt:null,downloadCount:0,maxDownloads:3};
+  const app=base();app.use(createDownloadRouter({},
+    {findByTokenHash:async()=>group,isToRecipient:async()=>false},{log:async()=>{audited++;}},
+    {},{sendOtpCode:async()=>{mailed++;}},{issue:async()=>{issued++;return '123456';}},config,(_q,_r,n)=>n()));
+  await http(app,async url=>{
+    const response=await fetch(url+'/token/otp',json({email:'cc@example.test'}));
+    assert.equal(response.status,403);assert.deepEqual(await response.json(),{error:'email_not_authorized'});
+  });
+  assert.deepEqual({issued,mailed,audited},{issued:0,mailed:0,audited:0});
+});
+
 test('GCS SDK bridge passes signed headers, pinned scan read and generation-conditional delete',async()=>{
  const calls=[],s=new StorageService('private-test');
  s.storage={bucket:()=>({file:(name,options)=>({getSignedUrl:async opts=>{calls.push(['sign',name,options,opts]);return['https://signed.test'];},getMetadata:async()=>[{size:'123',generation:'9007199254740993'},{}],download:async()=>{calls.push(['download',options]);return[Buffer.from('test')];},delete:async opts=>{calls.push(['delete',opts]);}})})};

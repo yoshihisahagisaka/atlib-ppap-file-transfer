@@ -216,11 +216,14 @@ test('existing Mailer usage adapter sends minimal notification; OTP path retains
     const notice={to:['to@example.test'],cc:['cc@example.test'],senderEmail:'verified-sender@example.test',senderName:'Sender',note:'Approved message',expiresAt:new Date('2026-12-08T00:00:00Z'),downloadUrl:'https://download.example.test/d/token',files:[{filename:'fixture.txt'}]};
     await mailer.sendGroupDownloadLinkNotice(notice);assert.match(fake.messages[2].from,/atLIB株式会社/);assert.equal(fake.messages[2].replyTo,undefined);
     const commercial=new Mailer({host:'invalid.example.test',port:587,user:'fixture',password:'fixture',from:'sender@example.test'},true);
-    await commercial.sendGroupDownloadLinkNotice(notice);const sent=fake.messages[3];assert.equal(sent.from,'"Secure Send" <sender@example.test>');assert.equal(sent.replyTo,'verified-sender@example.test');assert.deepEqual(sent.to,['to@example.test']);assert.deepEqual(sent.cc,['cc@example.test']);assert.equal(sent.subject,'【Secure Send】Sender様からファイルが届いています');assert.match(sent.text,/Sender（verified-sender@example\.test）様から、Secure Sendを利用してファイルが送信されました。/);assert.match(sent.text,/【送信者からのメッセージ】\nApproved message/);assert.match(sent.text,/【送付ファイル】\n・fixture\.txt/);assert.match(sent.text,/ダウンロード期限：2026\/12\/8 9:00:00/);assert.match(sent.text,/https:\/\/download\.example\.test\/d\/token/);assert.match(sent.text,/提供：atLIB株式会社/);assert.doesNotMatch(sent.text,/返信は受け付けておりません/);
-    await commercial.sendGroupDownloadLinkNotice({...notice,note:null});assert.doesNotMatch(fake.messages[4].text,/【送信者からのメッセージ】/);
-    await commercial.sendOtpCode('recipient@example.test','654321','fixture.txt');const otp=fake.messages[5];assert.equal(otp.subject,'【Secure Send】ダウンロード確認コードのお知らせ');assert.doesNotMatch(otp.subject,/654321/);assert.match(otp.text,/確認コード：654321/);assert.match(otp.text,/有効期限は10分間/);assert.doesNotMatch(otp.text,/fixture\.txt/);assert.equal(otp.replyTo,undefined);
-    await commercial.sendInfectedNotice('sender@example.test','fixture.txt');assert.match(fake.messages[6].subject,/Secure Send/);
-    await commercial.sendStaffAlert('staff@example.test','alert','body');assert.match(fake.messages[7].subject,/Secure Send/);assert.doesNotMatch(fake.messages[7].subject,/PPAP/);
+    await commercial.sendGroupDownloadLinkNotice(notice);
+    const sent=fake.messages[3],cc=fake.messages[4];
+    assert.equal(sent.from,'"Secure Send" <sender@example.test>');assert.equal(sent.replyTo,'verified-sender@example.test');assert.deepEqual(sent.to,['to@example.test']);assert.equal(sent.cc,undefined);assert.equal(sent.subject,'【Secure Send】Sender様からファイルが届いています');assert.match(sent.text,/Sender（verified-sender@example\.test）様から、Secure Sendを利用してファイルが送信されました。/);assert.match(sent.text,/【送信者からのメッセージ】\nApproved message/);assert.match(sent.text,/【送付ファイル】\n・fixture\.txt/);assert.match(sent.text,/ダウンロード期限：2026\/12\/8 9:00:00/);assert.match(sent.text,/https:\/\/download\.example\.test\/d\/token/);assert.match(sent.text,/提供：atLIB株式会社/);assert.doesNotMatch(sent.text,/返信は受け付けておりません/);
+    assert.deepEqual(cc.to,['cc@example.test']);assert.equal(cc.cc,undefined);assert.equal(cc.replyTo,'verified-sender@example.test');assert.match(cc.text,/【送信者からのメッセージ】\nApproved message/);assert.match(cc.text,/ダウンロード権限がありません/);assert.doesNotMatch(cc.text,/download\.example\.test|\/d\/token|ダウンロード方法|確認コード/);
+    await commercial.sendGroupDownloadLinkNotice({...notice,cc:[],note:null});assert.doesNotMatch(fake.messages[5].text,/【送信者からのメッセージ】/);
+    await commercial.sendOtpCode('recipient@example.test','654321','fixture.txt');const otp=fake.messages[6];assert.equal(otp.subject,'【Secure Send】ダウンロード確認コードのお知らせ');assert.doesNotMatch(otp.subject,/654321/);assert.match(otp.text,/確認コード：654321/);assert.match(otp.text,/有効期限は10分間/);assert.doesNotMatch(otp.text,/fixture\.txt/);assert.equal(otp.replyTo,undefined);
+    await commercial.sendInfectedNotice('sender@example.test','fixture.txt');assert.match(fake.messages[7].subject,/Secure Send/);
+    await commercial.sendStaffAlert('staff@example.test','alert','body');assert.match(fake.messages[8].subject,/Secure Send/);assert.doesNotMatch(fake.messages[8].subject,/PPAP/);
   } finally {hook.deregister()}
 });
 
@@ -232,18 +235,44 @@ test('commercial scan requires an exact HTTPS non-tag download origin while lega
   assert.equal(requireCommercialScanDownloadOrigin({commercial:undefined,downloadBaseUrl:undefined}),undefined);
 });
 
-test('commercial mail requires every planned To and CC recipient to be accepted',async()=>{
+test('commercial mail separates To and CC envelopes and requires both sends to be accepted',async()=>{
   const {registerHooks}=require('node:module'),{pathToFileURL}=require('node:url');
-  const fake=require('./support/fakeNodemailer.cjs');fake.messages.length=0;fake.nextError=null;fake.nextResult=null;
+  const fake=require('./support/fakeNodemailer.cjs');fake.messages.length=0;fake.nextError=null;fake.nextResult=null;fake.nextResults.length=0;
   const hook=registerHooks({resolve(specifier,context,next){return specifier==='nodemailer'?{url:pathToFileURL(require.resolve('./support/fakeNodemailer.cjs')).href,shortCircuit:true}:next(specifier,context)}});
   try{
     const {Mailer}=require('../src/services/mailer.ts');
     const mailer=new Mailer({host:'invalid.example.test',port:587,user:'fixture',password:'fixture',from:'sender@example.test'},true);
-    const notice={to:['to@example.test'],cc:['cc@example.test'],senderEmail:'sender@example.test',senderName:'Sender',note:null,expiresAt:new Date('2026-12-08T00:00:00Z'),downloadUrl:'https://download.example.test/d/token',files:[{filename:'fixture.txt'}]};
-    fake.nextResult={accepted:['to@example.test'],rejected:['cc@example.test']};
+    const notice={to:['to@example.test','second-to@example.test'],cc:['cc@example.test','to@example.test','second-cc@example.test'],senderEmail:'sender@example.test',senderName:'Sender',note:'Sender URL: https://sender.example.test/reference',expiresAt:new Date('2026-12-08T00:00:00Z'),downloadUrl:'https://download.example.test/d/token',files:[{filename:'fixture.txt'}]};
+    fake.nextError=new Error('to transport failure');
+    await assert.rejects(mailer.sendGroupDownloadLinkNotice(notice),/to transport failure/);
+    fake.nextResult={accepted:['to@example.test'],rejected:['second-to@example.test']};
     await assert.rejects(mailer.sendGroupDownloadLinkNotice(notice),/SMTP_PARTIAL_ACCEPTANCE/);
+    assert.equal(fake.messages.length,2);
     fake.nextResult={};await assert.rejects(mailer.sendGroupDownloadLinkNotice(notice),/SMTP_OUTCOME_UNKNOWN/);
-    fake.nextResult={accepted:['to@example.test','cc@example.test'],rejected:[]};
-    assert.deepEqual(await mailer.sendGroupDownloadLinkNotice(notice),{acceptedCount:2});
-  }finally{hook.deregister();fake.nextResult=null;fake.nextError=null;}
+    fake.nextResults.push(
+      {accepted:['to@example.test','second-to@example.test'],rejected:[]},
+      {accepted:['cc@example.test'],rejected:['second-cc@example.test']},
+    );
+    await assert.rejects(mailer.sendGroupDownloadLinkNotice(notice),/SMTP_PARTIAL_ACCEPTANCE/);
+    fake.nextResults.push(
+      {accepted:['to@example.test','second-to@example.test'],rejected:[]},
+      new Error('cc transport failure'),
+    );
+    await assert.rejects(mailer.sendGroupDownloadLinkNotice(notice),/cc transport failure/);
+    fake.nextResults.push(
+      {accepted:['to@example.test','second-to@example.test'],rejected:[]},
+      {},
+    );
+    await assert.rejects(mailer.sendGroupDownloadLinkNotice(notice),/SMTP_OUTCOME_UNKNOWN/);
+    fake.nextResults.push(
+      {accepted:['to@example.test','second-to@example.test'],rejected:[]},
+      {accepted:['cc@example.test','second-cc@example.test'],rejected:[]},
+    );
+    assert.deepEqual(await mailer.sendGroupDownloadLinkNotice(notice),{acceptedCount:4});
+    const [toMessage,ccMessage]=fake.messages.slice(-2);
+    assert.deepEqual(toMessage.to,['to@example.test','second-to@example.test']);assert.equal(toMessage.cc,undefined);
+    assert.deepEqual(ccMessage.to,['cc@example.test','second-cc@example.test']);assert.equal(ccMessage.cc,undefined);
+    assert.doesNotMatch(ccMessage.text,/download\.example\.test|\/d\/token|ダウンロード方法|確認コード/);
+    assert.match(ccMessage.text,/https:\/\/sender\.example\.test\/reference/);
+  }finally{hook.deregister();fake.nextResult=null;fake.nextResults.length=0;fake.nextError=null;}
 });

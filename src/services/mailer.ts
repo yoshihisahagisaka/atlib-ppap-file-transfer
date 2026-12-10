@@ -12,6 +12,32 @@ function address(value: unknown): string {
   return '';
 }
 
+function uniqueRecipients(values: string[], excluded = new Set<string>()): string[] {
+  const seen = new Set(excluded);
+  return values.filter((value) => {
+    const normalized = address(value);
+    if (!normalized || seen.has(normalized)) return false;
+    seen.add(normalized);
+    return true;
+  });
+}
+
+function acceptedRecipientCount(
+  info: { accepted?: unknown; rejected?: unknown },
+  recipients: string[],
+): number {
+  const expected = new Set(recipients.map(address).filter(Boolean));
+  const accepted = new Set((Array.isArray(info.accepted) ? info.accepted : []).map(address).filter(Boolean));
+  const rejected = (Array.isArray(info.rejected) ? info.rejected : []).map(address).filter(Boolean);
+  if (accepted.size === 0 && expected.size > 0 && rejected.length === 0) {
+    throw new MailAcceptanceError('SMTP_OUTCOME_UNKNOWN');
+  }
+  if (rejected.length > 0 || accepted.size !== expected.size || [...expected].some((item) => !accepted.has(item))) {
+    throw new MailAcceptanceError('SMTP_PARTIAL_ACCEPTANCE');
+  }
+  return accepted.size;
+}
+
 export class Mailer {
   private readonly transporter: Transporter;
   private readonly fromHeader: string;
@@ -34,9 +60,8 @@ export class Mailer {
   /**
    * 同じフォーム送信でアップロードされた複数ファイル(clean判定のもののみ)をまとめて1通・1リンクで
    * 通知する。1ファイルの送信でもこのメソッドを使う(filesが1件のリストになるだけ)。
-   * To/CCはSMTPのネイティブなTo/Ccヘッダで同送する(本文は同一)。ダウンロード権限の実際の境界は
-   * ここではなくOTP認証側にある — CCは本文のリンクを見えても、Toの受信箱宛にしか
-   * OTPコードが送られないため、自分でダウンロードを完了させることはできない。
+   * 商用モードではToとCCを別送し、CC通知に製品生成ダウンロードURLやOTP案内を含めない。
+   * 社内版は従来どおりTo/Ccヘッダで同送する。
    */
   async sendGroupDownloadLinkNotice(params: {
     to: string[];
@@ -71,6 +96,18 @@ export class Mailer {
       `Secure Send\n` +
       `提供：atLIB株式会社\n` +
       `https://service.atlib.jp/secure-send/`;
+    const commercialCcText =
+      `${params.senderName}（${params.senderEmail}）様が、Secure Sendを利用してファイルを共有しました。\n` +
+      commercialNote +
+      `\n【送付ファイル】\n${fileList}\n\n` +
+      `このメールは共有先のCC受信者への通知です。\n` +
+      `CC受信者にはファイルのダウンロード権限がありません。\n\n` +
+      `※ファイルに関するお問い合わせは、送信者へご連絡ください。\n` +
+      `※このメールにお心当たりがない場合は、削除してください。\n\n` +
+      `――――――――――\n` +
+      `Secure Send\n` +
+      `提供：atLIB株式会社\n` +
+      `https://service.atlib.jp/secure-send/`;
     const legacyText =
       `atLIB株式会社の${params.senderName}(${params.senderEmail})よりファイルが送信されました。\n\n` +
       `有効期限: ${expiresLabel}\n` +
@@ -80,22 +117,38 @@ export class Mailer {
       `ご自身のメールアドレスをダウンロードページで入力すると、その宛先に確認コードが届きます):\n` +
       `${params.downloadUrl}\n\n` +
       `※このメールに心当たりがない場合は破棄してください。返信は受け付けておりません。`;
+    if (this.commercialMode) {
+      const to = uniqueRecipients(params.to);
+      const toAddresses = new Set(to.map(address));
+      const cc = uniqueRecipients(params.cc, toAddresses);
+      const toInfo = await this.transporter.sendMail({
+        from: this.fromHeader,
+        replyTo: params.senderEmail,
+        to,
+        subject,
+        text: commercialText,
+      });
+      let acceptedCount = acceptedRecipientCount(toInfo, to);
+      if (cc.length > 0) {
+        const ccInfo = await this.transporter.sendMail({
+          from: this.fromHeader,
+          replyTo: params.senderEmail,
+          to: cc,
+          subject,
+          text: commercialCcText,
+        });
+        acceptedCount += acceptedRecipientCount(ccInfo, cc);
+      }
+      return { acceptedCount };
+    }
     const info=await this.transporter.sendMail({
       from: this.fromHeader,
-      replyTo: this.commercialMode ? params.senderEmail : undefined,
       to: params.to,
       cc: params.cc.length > 0 ? params.cc : undefined,
       subject,
-      text: this.commercialMode ? commercialText : legacyText,
+      text: legacyText,
     });
-    const expected=new Set([...params.to,...params.cc].map(address).filter(Boolean));
     const accepted=new Set((Array.isArray(info.accepted)?info.accepted:[]).map(address).filter(Boolean));
-    const rejected=(Array.isArray(info.rejected)?info.rejected:[]).map(address).filter(Boolean);
-    if (!this.commercialMode) return {acceptedCount:accepted.size};
-    if (accepted.size===0 && expected.size>0 && rejected.length===0) throw new MailAcceptanceError('SMTP_OUTCOME_UNKNOWN');
-    if (rejected.length>0 || accepted.size!==expected.size || [...expected].some(x=>!accepted.has(x))) {
-      throw new MailAcceptanceError('SMTP_PARTIAL_ACCEPTANCE');
-    }
     return {acceptedCount:accepted.size};
   }
 
