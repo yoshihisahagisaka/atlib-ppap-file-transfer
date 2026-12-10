@@ -3,7 +3,9 @@ const {test}=require('node:test'),assert=require('node:assert/strict');
 const express=require('express'),pino=require('pino');
 const {commercialSession,SEND_SESSION_COOKIE}=require('../dist/middleware/commercialSession');
 const {signValue}=require('../dist/lib/signedCookie');
+const {setCookie,clearCookie}=require('../dist/lib/cookies');
 const {createSsoAuthRouter}=require('../dist/routes/ssoAuthRoutes');
+const {SSO_STATE_COOKIE}=require('../dist/lib/ssoSessionCookie');
 const {CommercialIdentityRepository}=require('../dist/services/commercialIdentity');
 const {CommercialSendConnection}=require('../dist/services/commercialSendConnection');
 const {CommercialUsageService}=require('../dist/services/commercialUsageService');
@@ -28,6 +30,7 @@ async function http(app,run){const s=app.listen(0,'127.0.0.1');await new Promise
 function base(){const app=express();app.use(express.json());app.use((req,_res,next)=>{req.log=logger;next();});return app;}
 function errors(app){app.use((e,_req,res,_next)=>res.status(e instanceof UsageError?409:403).json({error:e.code??'DENIED'}));}
 const json=(body,headers={})=>({method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
+const responseCookie=(response,name)=>response.headers.getSetCookie().map(value=>value.split(';')[0]).find(value=>value.startsWith(name+'='));
 
 test('HTTP session rejects dev headers, tampered/expired/spike cookies and cross-origin POST; re-resolves membership',async()=>{
  let calls=0,enabled=true;
@@ -64,6 +67,72 @@ test('existing SSO state/nonce/PKCE callback invokes approved identity adapter, 
   assert.equal((await fetch(url+`/auth/google/callback?state=${seen.state}&code=code`,{headers:{cookie:stateCookie}})).status,204);
   assert.deepEqual(claims,identity);assert.equal(completed,1);
  });
+});
+
+test('same-host commercial SSO completes login, session lookup and browser logout lifecycle',async()=>{
+ let authorization,resolveCalls=0;
+ const oidc={
+  buildAuthorizationUrl:async p=>{authorization=p;return 'https://idp.test/authorize?state='+p.state;},
+  exchangeCode:async(code,verifier)=>{assert.equal(code,'approved-code');assert.ok(verifier.length>20);return{idToken:'verified-by-fixture'};},
+  verifyIdToken:async(token,nonce)=>{assert.equal(token,'verified-by-fixture');assert.equal(nonce,authorization.nonce);return identity;}
+ };
+ const repo={resolve:async(i)=>{resolveCalls++;assert.deepEqual(i,identity);return principal;}};
+ const app=base();
+ app.use('/auth/google',createSsoAuthRouter('google',oidc,null,secret,'production',logger,{complete:async(i,res)=>{
+  await repo.resolve(i);
+  setCookie(res,SEND_SESSION_COOKIE,signValue(secret,{audience:'secure-send',identity:i,expiresAt:Date.now()+3600000}),{maxAgeSeconds:3600,secure:true});
+  res.redirect('/');
+ }}));
+ app.use('/api',commercialSession(repo,secret,'https://send.test'));
+ app.post('/api/logout',(_req,res)=>{clearCookie(res,SEND_SESSION_COOKIE);res.json({ok:true});});
+ app.get('/api/session',(req,res)=>res.json({organizationId:req.sendPrincipal.organization.id,canSend:req.sendPrincipal.membership.canSend}));
+ await http(app,async url=>{
+  const login=await fetch(url+'/auth/google/login',{redirect:'manual'});
+  assert.equal(login.status,302);
+  const stateHeader=login.headers.getSetCookie().find(value=>value.startsWith(SSO_STATE_COOKIE+'='));
+  assert.match(stateHeader,/Max-Age=600/i);assert.match(stateHeader,/Path=\//i);
+  assert.match(stateHeader,/HttpOnly/i);assert.match(stateHeader,/Secure/i);assert.match(stateHeader,/SameSite=Lax/i);
+  assert.doesNotMatch(stateHeader,/Domain=/i);
+  const stateCookie=responseCookie(login,SSO_STATE_COOKIE);
+  const callback=await fetch(url+`/auth/google/callback?state=${authorization.state}&code=approved-code`,{headers:{cookie:stateCookie},redirect:'manual'});
+  assert.equal(callback.status,302);assert.equal(callback.headers.get('location'),'/');
+  const sessionHeader=callback.headers.getSetCookie().find(value=>value.startsWith(SEND_SESSION_COOKIE+'='));
+  assert.match(sessionHeader,/Max-Age=3600/i);assert.match(sessionHeader,/HttpOnly/i);
+  assert.match(sessionHeader,/Secure/i);assert.match(sessionHeader,/SameSite=Lax/i);assert.doesNotMatch(sessionHeader,/Domain=/i);
+  const sessionCookie=responseCookie(callback,SEND_SESSION_COOKIE);
+  const session=await fetch(url+'/api/session',{headers:{cookie:sessionCookie}});
+  assert.equal(session.status,200);assert.deepEqual(await session.json(),{organizationId:org,canSend:true});
+  const logout=await fetch(url+'/api/logout',{method:'POST',headers:{cookie:sessionCookie,origin:'https://send.test'}});
+  assert.equal(logout.status,200);assert.match(logout.headers.get('set-cookie'),/secure_send_session=;/i);
+  assert.equal((await fetch(url+'/api/session')).status,401);
+  assert.equal(resolveCalls,3); // callback approval plus session and logout membership re-checks
+ });
+});
+
+test('state cookie failures and cross-host callback fail before issuing a commercial session',async()=>{
+ let authorization,completed=0;
+ const oidc={buildAuthorizationUrl:async p=>{authorization=p;return 'https://idp.test/?state='+p.state;},exchangeCode:async()=>({idToken:'token'}),verifyIdToken:async()=>identity};
+ const app=base();app.use('/auth/google',createSsoAuthRouter('google',oidc,null,secret,'production',logger,{complete:async()=>{completed++;}}));
+ await http(app,async url=>{
+  const login=await fetch(url+'/auth/google/login',{redirect:'manual'}),valid=responseCookie(login,SSO_STATE_COOKIE);
+  const cases=[
+   {}, // Browser host separation: the tag host's host-only cookie is absent at the normal callback host.
+   {cookie:valid.slice(0,-1)+'x'},
+   {cookie:`${SSO_STATE_COOKIE}=${signValue(secret,{state:authorization.state,nonce:authorization.nonce,codeVerifier:'verifier',provider:'google',issuedAt:Date.now()-700000})}`}
+  ];
+  for(const headers of cases){
+   const response=await fetch(url+`/auth/google/callback?state=${authorization.state}&code=code`,{headers,redirect:'manual'});
+   assert.equal(response.status,400);assert.equal(responseCookie(response,SEND_SESSION_COOKIE),undefined);
+  }
+  assert.equal(completed,0);
+ });
+});
+
+test('inactive or ambiguous organization membership never resolves an identity',async()=>{
+ for(const rows of [[],[{organization_id:org},{organization_id:other}]]){
+  const repo=new CommercialIdentityRepository({connect:async()=>({query:async()=>({rows}),release(){}})});
+  await assert.rejects(repo.resolve(identity),/MEMBERSHIP_SELECTION_REQUIRED_OR_DENIED/);
+ }
 });
 
 test('OIDC JWT verifies real signatures, issuer, audience, nonce, expiry and immutable subject',async()=>{
@@ -129,6 +198,19 @@ test('recipient OTP/download remains available independently of exhausted sendin
  assert.equal(calls[0][3],'9007199254740993');assert.equal(calls[0][4],deadline);assert.equal(calls[1],'count');
 });
 
+test('CC recipient cannot issue an OTP or trigger mail/audit side effects',async()=>{
+  let issued=0,mailed=0,audited=0;
+  const group={id,expiresAt:new Date(Date.now()+30000),revokedAt:null,downloadCount:0,maxDownloads:3};
+  const app=base();app.use(createDownloadRouter({},
+    {findByTokenHash:async()=>group,isToRecipient:async()=>false},{log:async()=>{audited++;}},
+    {},{sendOtpCode:async()=>{mailed++;}},{issue:async()=>{issued++;return '123456';}},config,(_q,_r,n)=>n()));
+  await http(app,async url=>{
+    const response=await fetch(url+'/token/otp',json({email:'cc@example.test'}));
+    assert.equal(response.status,403);assert.deepEqual(await response.json(),{error:'email_not_authorized'});
+  });
+  assert.deepEqual({issued,mailed,audited},{issued:0,mailed:0,audited:0});
+});
+
 test('GCS SDK bridge passes signed headers, pinned scan read and generation-conditional delete',async()=>{
  const calls=[],s=new StorageService('private-test');
  s.storage={bucket:()=>({file:(name,options)=>({getSignedUrl:async opts=>{calls.push(['sign',name,options,opts]);return['https://signed.test'];},getMetadata:async()=>[{size:'123',generation:'9007199254740993'},{}],download:async()=>{calls.push(['download',options]);return[Buffer.from('test')];},delete:async opts=>{calls.push(['delete',opts]);}})})};
@@ -142,7 +224,7 @@ test('GCS SDK bridge passes signed headers, pinned scan read and generation-cond
 
 test('connected upload completes real-size quota once and retries scan failure without legacy markUploaded',async()=>{
  const {MemoryUsageStore}=require('./support/usageHarness.cjs');const memory=new MemoryUsageStore();
- let status='pending_upload',commits=0,scans=0;
+ let status='pending_upload',commits=0,scans=0,notified=false;
  const at=Date.now(),transfer={organizationId:org,senderUserId:user,groupId:id,transferId:id,objectName:'object',createdAt:at,accessExpiresAt:at+86400000};
  const store={transaction:(o,p,work)=>memory.transaction(o,p,tx=>{
   tx.transferScope=async()=>transfer;
@@ -155,16 +237,25 @@ test('connected upload completes real-size quota once and retries scan failure w
  await usage.reserve(principal,'month',{requestId:id,groupId:id,transferId:id,bytes:100});
  const bridge={complete:()=>usage.complete(principal,'month',id)};
  const app=base();app.use((q,_r,n)=>{q.userEmail=identity.email;n();});
- app.use(createUploadRouter({findById:async()=>({id,groupId:id,senderEmail:identity.email,status,storageObject:'object'}),markUploaded:async()=>{throw Error('Legacy update forbidden');}},audit,{},config,bridge,async()=>true,
-  async()=>{scans++;if(scans===1)throw Error('Simulated scan failure');status='clean';}));errors(app);
+ app.use(createUploadRouter({findById:async()=>({id,groupId:id,senderEmail:identity.email,status,storageObject:'object'}),findCleanInGroup:async()=>status==='clean'?[{id}]:[],countIncompleteInGroup:async()=>status==='scanning'?1:0,markUploaded:async()=>{throw Error('Legacy update forbidden');}},audit,{},config,bridge,async()=>true,
+  async()=>{scans++;if(scans===1)throw Error('Simulated scan failure');status='clean';},async()=>notified));errors(app);
  await http(app,async url=>{
   const path=url+'/'+id+'/complete',body={groupId:id,groupToken:'test-token'};
   assert.equal((await fetch(path,json(body))).status,502);
-  assert.equal((await fetch(path,json(body))).status,200);
-  assert.equal((await fetch(path,json(body))).status,200);
+  assert.equal((await fetch(path,json(body))).status,409);
+  const pending=await fetch(path,json(body));assert.equal(pending.status,409);assert.deepEqual(await pending.json(),{error:'notification_not_confirmed'});
+  notified=true;assert.equal((await fetch(path,json(body))).status,200);
  });
  assert.equal(commits,1);assert.equal(scans,2);const u=await usage.usage(principal,'month');assert.equal(u.period.consumedBytes,100);assert.equal(u.period.reservedBytes,0);assert.equal(u.sendingRestricted,true);
 });
+
+for(const remaining of ['pending_upload','scanning'])test(`commercial multi-file intermediate completion succeeds while another file is ${remaining}`,async()=>{
+ const transfer={id,groupId:id,senderEmail:identity.email,status:'clean',storageObject:'object'},app=base();app.use((q,_r,n)=>{q.userEmail=identity.email;n();});
+ app.use(createUploadRouter({findById:async()=>transfer,findCleanInGroup:async()=>[{id}],countIncompleteInGroup:async()=>1},audit,{},config,{complete:async()=>({bytes:1})},async()=>true,async()=>{throw Error('terminal retry must not rescan');},async()=>false));errors(app);
+ await http(app,async url=>{const r=await fetch(url+'/'+id+'/complete',json({groupId:id,groupToken:'test-token',remaining}));assert.equal(r.status,200);});
+});
+
+test('commercial error context never includes upstream SMTP identity or response details',()=>{const {commercialErrorContext}=require('../dist/lib/commercialHttpLogging');const secret='recipient@example.invalid 550 rejected';const value=commercialErrorContext('SCAN_PROCESSING_FAILED',new Error(secret));assert.deepEqual(value,{code:'SCAN_PROCESSING_FAILED'});assert.equal(JSON.stringify(value).includes(secret),false);});
 
 test('commercial group uses contract retention rather than global legacy defaults; admin without sender seat cannot send',async()=>{
  const pool={connect:async()=>({query:async()=>({rows:[{period_id:'month'}]}),release(){}})};
@@ -199,7 +290,15 @@ test('commercial server composition separates admin/sender roles and blocks the 
  mountCommercialUpload(app,pool,{commercial:()=>({})},audit,{...config,nodeEnv:'development',commercial:{origin:'https://send.test'},sso:{sessionSecret:secret,google:{clientId:'test',clientSecret:'test',redirectUri:'https://send.test/auth/google/callback'}}},logger);
  await http(app,async url=>{
   const headers={cookie:cookie()};
-  assert.equal((await fetch(url+'/api/session',{headers})).status,200);
+  const firstSession=await fetch(url+'/api/session',{headers});
+  assert.equal(firstSession.status,200);
+  const sessionBody=await firstSession.json();
+  assert.match(sessionBody.draftKey,/^[a-f0-9]{64}$/);
+  assert.equal(sessionBody.organizationId,org);
+  assert.equal(sessionBody.canSend,true);
+  const nextSession=await fetch(url+'/api/session',{headers});
+  assert.equal((await nextSession.json()).draftKey,sessionBody.draftKey); // stable for this authorized user/tenant only.
+  assert.doesNotMatch(JSON.stringify(sessionBody),/recipient@example\.invalid/);
   assert.equal((await fetch(url+'/api/audit-logs',{headers})).status,403);
   assert.equal((await fetch(url+'/api/usage',{headers})).status,403);
   assert.equal((await fetch(url+'/api/session',{headers:{...headers,'x-send-organization-id':other}})).status,403);

@@ -29,6 +29,7 @@ export function createUploadRouter(
   commercial?: CommercialSendConnection,
   commercialGroupToken: (id: string, token: string) => Promise<boolean> = async () => false,
   scan: typeof requestScan = requestScan,
+  commercialGroupNotified: (id: string) => Promise<boolean> = async () => false,
 ) {
   const router = Router();
 
@@ -128,6 +129,12 @@ export function createUploadRouter(
     });
 
     if (commercial && (transfer.status === 'clean' || transfer.status === 'infected')) {
+      const incomplete=await transferRepo.countIncompleteInGroup(parsed.data.groupId);
+      if(incomplete>0){res.json({ok:true});return;}
+      const clean=await transferRepo.findCleanInGroup(parsed.data.groupId);
+      if(clean.length>0 && !(await commercialGroupNotified(parsed.data.groupId))){
+        res.status(409).json({error:'notification_not_confirmed'});return;
+      }
       res.json({ok:true}); return;
     }
     if (!config.scanServiceUrl) {
@@ -154,6 +161,16 @@ export function createUploadRouter(
       req.log.error(commercial ? { code: 'SCAN_FAILED' } : { err }, 'Synchronous scan request failed');
       res.status(502).json({ error: 'scan_failed' });
       return;
+    }
+
+    if (commercial) {
+      const incomplete=await transferRepo.countIncompleteInGroup(parsed.data.groupId);
+      if(incomplete===0){
+        const clean=await transferRepo.findCleanInGroup(parsed.data.groupId);
+        if(clean.length>0 && !(await commercialGroupNotified(parsed.data.groupId))){
+          res.status(409).json({error:'notification_not_confirmed'});return;
+        }
+      }
     }
 
     res.json({ ok: true });

@@ -15,6 +15,7 @@ import { createRateLimiter } from './middleware/rateLimit';
 import { createUploadRouter } from './routes/uploadRoutes';
 import { createTransferGroupRouter } from './routes/transferGroupRoutes';
 import { createAuditLogRouter } from './routes/auditLogRoutes';
+import { mountStagingIdentityObservation } from './routes/stagingIdentityObservationRoutes';
 
 async function main(): Promise<void> {
   const config = await loadConfig();
@@ -45,6 +46,9 @@ async function main(): Promise<void> {
 
   app.get('/healthz', (_req, res) => res.status(200).send('ok'));
 
+  // Not mounted unless every short-lived Staging observation gate passed at startup.
+  mountStagingIdentityObservation(app, config.stagingIdentityObservation);
+
   if (config.commercial) {
     mountCommercialUpload(app,pool,storageService,auditLogRepo,config,logger);
   } else {
@@ -56,7 +60,20 @@ async function main(): Promise<void> {
   app.use('/api/audit-logs', createAuditLogRouter(auditLogRepo));
   }
 
-  app.use(express.static(path.join(__dirname, '../public/upload')));
+  if (config.commercial) {
+    // Commercial identity gate and UI are separate from the existing internal IAP page.
+    const commercialDir=path.join(__dirname, '../public/commercial-upload');
+    app.get('/', (_req,res) => {
+      res.setHeader('Cache-Control','no-store');
+      res.sendFile(path.join(commercialDir,'index.html'));
+    });
+    app.use('/commercial-assets',express.static(commercialDir,{index:false}));
+    app.use('/assets',express.static(path.join(__dirname,'../public/upload/assets'),{index:false}));
+    // Do not expose the legacy global-audit page or sender UI in commercial mode.
+    app.get(['/index.html','/upload.js','/audit.html','/audit.js'], (_req,res) => res.sendStatus(404));
+  } else {
+    app.use(express.static(path.join(__dirname, '../public/upload')));
+  }
 
   app.listen(config.port, () => {
     logger.info(`ppap-file-transfer upload-service listening on :${config.port}`);

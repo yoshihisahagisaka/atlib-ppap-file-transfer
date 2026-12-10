@@ -1,6 +1,8 @@
 import { getSecret } from './lib/secrets';
+import { readStagingIdentityObservationConfig, type StagingIdentityObservationConfig } from './routes/stagingIdentityObservationRoutes';
 
 export interface Config {
+  stagingIdentityObservation?: StagingIdentityObservationConfig;
   commercial?: { origin: string; exportLimits?: {maxDays: number; maxRows: number; maxBytes: number} };
   nodeEnv: string;
   port: number;
@@ -27,8 +29,8 @@ export interface Config {
   // 空配列の場合、upload-server.ts は本番(NODE_ENV=production)では起動時エラーで落ちる。
   // ローカル開発時はIAPヘッダを付与できないため未設定のまま起動し、ダミーユーザーで動作確認する。
   iapAudiences: string[];
-  // 例: https://files.atlib.jp (社外向け、公開)。upload-serviceが通知メール内のリンク生成に使う。
-  // download-service/scan jobでは未使用のため任意項目とし、upload-server.ts側で起動時に必須チェックする。
+  // Recipient-facing origin used in download links. Commercial scan validates it
+  // before listening because scan composes and sends the notification.
   downloadBaseUrl?: string;
   // ウイルススキャンサービス(ppap-virus-scan)のURL。upload-serviceが/completeでの同期スキャン
   // 呼び出しに使う。download-service/scan-server自身では未使用のため任意項目。
@@ -68,11 +70,26 @@ function required(name: string, value: string | undefined): string {
   return value;
 }
 
+/** Commercial scan fails closed before listen if it cannot form a safe recipient link. */
+export function requireCommercialScanDownloadOrigin(config: Pick<Config,'commercial'|'downloadBaseUrl'>): string | undefined {
+  if (!config.commercial) return config.downloadBaseUrl;
+  const value=required('DOWNLOAD_BASE_URL',config.downloadBaseUrl);
+  let url: URL;
+  try { url=new URL(value); } catch { throw new Error('Invalid DOWNLOAD_BASE_URL origin'); }
+  if (url.protocol!=='https:' || url.origin!==value || url.username || url.password ||
+      url.pathname!=='/' || url.search || url.hash || url.hostname.includes('---')) {
+    throw new Error('Invalid DOWNLOAD_BASE_URL origin');
+  }
+  return value;
+}
+
 export async function loadConfig(): Promise<Config> {
   if (process.env.SECURE_SEND_COMMERCIAL_MODE && !['enabled','disabled'].includes(process.env.SECURE_SEND_COMMERCIAL_MODE)) {
     throw new Error('Invalid SECURE_SEND_COMMERCIAL_MODE');
   }
+  const commercialMode = process.env.SECURE_SEND_COMMERCIAL_MODE === 'enabled';
   const gcpProjectId = process.env.GCP_PROJECT_ID ?? 'msp-zabbix';
+  const stagingIdentityObservation = readStagingIdentityObservationConfig(process.env, commercialMode);
 
   const dbPassword = await resolveSecret(gcpProjectId, process.env.DB_PASSWORD, 'ppap-db-password');
   const smtpPassword = await resolveSecret(gcpProjectId, process.env.SMTP_PASSWORD, 'ppap-smtp-password');
@@ -113,7 +130,8 @@ export async function loadConfig(): Promise<Config> {
     : process.env.SSO_SESSION_SECRET;
 
   return {
-    commercial: process.env.SECURE_SEND_COMMERCIAL_MODE === 'enabled' ? {
+    stagingIdentityObservation,
+    commercial: commercialMode ? {
       origin: required('SECURE_SEND_PUBLIC_ORIGIN',process.env.SECURE_SEND_PUBLIC_ORIGIN),
       exportLimits: {maxDays:Number(process.env.SEND_EXPORT_MAX_DAYS??90),maxRows:Number(process.env.SEND_EXPORT_MAX_ROWS??10000),
         maxBytes:Number(process.env.SEND_EXPORT_MAX_BYTES??10485760)},

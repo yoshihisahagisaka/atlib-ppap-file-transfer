@@ -24,7 +24,7 @@ async function main(): Promise<void> {
   const transferGroupRepo = new TransferGroupRepo(pool);
   const auditLogRepo = new AuditLogRepo(pool);
   const storageService = new StorageService(config.storageBucket);
-  const mailer = new Mailer(config.smtp);
+  const mailer = new Mailer(config.smtp, Boolean(config.commercial));
   const otpService = new OtpService(pool, config.transfer.otpExpiresMinutes, config.transfer.maxOtpAttempts);
 
   const app = express();

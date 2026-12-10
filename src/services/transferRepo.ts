@@ -80,6 +80,16 @@ export class TransferRepo {
     return Number(rows[0]?.count ?? 0);
   }
 
+  /** Commercial completion stays pending until every upload has reached clean/infected. */
+  async countIncompleteInGroup(groupId: string): Promise<number> {
+    const { rows } = await this.pool.query<{ count: string }>(
+      `SELECT count(*)::text AS count FROM transfers
+       WHERE group_id = $1 AND status IN ('pending_upload','scanning')`,
+      [groupId],
+    );
+    return Number(rows[0]?.count ?? 0);
+  }
+
   /** グループ完了時の統合通知メール・ダウンロード一覧作成用。clean判定のもののみ返す。 */
   async findCleanInGroup(groupId: string): Promise<Transfer[]> {
     const { rows } = await this.pool.query<TransferRow>(

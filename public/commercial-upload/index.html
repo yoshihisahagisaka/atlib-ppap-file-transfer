@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Secure Send | ファイル送信</title>
+<style>
+:root{color-scheme:light;--bg:#eef2f7;--fg:#16243a;--muted:#586781;--blue:#245fa6;--line:#dce4ef;--danger:#aa2733}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Hiragino Kaku Gothic ProN",Meiryo,sans-serif;color:var(--fg);line-height:1.6}
+.page{width:min(100% - 32px,760px);margin:32px auto 52px}
+header{display:flex;align-items:center;gap:11px;margin:0 0 18px}
+header img{width:36px;height:36px;border-radius:9px}
+.brand{display:flex;flex-direction:column;line-height:1.2}
+.brand strong{font-size:1.05rem;letter-spacing:.02em}
+.brand small{color:var(--blue);font-size:.68rem;letter-spacing:.15em;font-weight:700}
+.card{padding:26px 28px;background:white;border:1px solid var(--line);border-radius:15px;box-shadow:0 3px 22px #2038580b}
+h1{font-size:1.35rem;margin:0 0 6px}
+h2{font-size:1.05rem;margin:0 0 8px}
+.lead,.muted{color:var(--muted)}
+.lead{margin:0 0 20px}
+label{font-size:.92rem;font-weight:600;display:block;margin:16px 0 6px}
+input[type=text],input[type=file],textarea{width:100%;padding:10px 12px;border:1px solid #cad5e3;border-radius:9px;background:white;color:var(--fg);font:inherit}
+textarea{resize:vertical;min-height:140px}
+input:focus-visible,textarea:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid #83b4ef;outline-offset:2px}
+button,.button{display:inline-block;background:var(--blue);color:white;border:1px solid var(--blue);border-radius:9px;padding:10px 17px;font:inherit;font-weight:650;cursor:pointer;text-decoration:none}
+button.secondary{background:white;color:var(--blue)}
+button:disabled{opacity:.6;cursor:wait}
+.actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.hint{font-size:.82rem;color:var(--muted);margin:4px 0}
+.status{white-space:pre-wrap;margin:14px 0 0;min-height:1.5em}
+.status.error{color:var(--danger)}
+.notice{background:#f3f6fc;border-radius:10px;padding:12px 14px;font-size:.9rem;margin:14px 0}
+.divider{border-top:1px solid var(--line);margin:25px 0}
+.box-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;background:#f6f8fc;border:1px solid var(--line);padding:12px;border-radius:9px;min-height:85px}
+.checkbox{display:flex;gap:8px;align-items:flex-start;font-weight:500;margin:14px 0}
+.checkbox input{margin-top:7px}
+table{width:100%;border-collapse:collapse;font-size:.86rem}
+th,td{text-align:left;padding:10px 6px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+th{color:var(--muted);font-weight:650}
+.table-wrap{overflow-x:auto}
+footer{text-align:center;font-size:.77rem;color:var(--muted);margin-top:20px}
+[hidden]{display:none!important}
+@media(max-width:540px){.page{width:min(100% - 22px,760px);margin-top:20px}.card{padding:20px 16px}button,.button{max-width:100%}table{min-width:580px}}
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <img src="/assets/logo-mark.png" alt="">
+    <div class="brand"><strong>atLIB</strong><small>SECURE SEND</small></div>
+  </header>
+  <main>
+    <section class="card" id="auth-panel">
+      <h1>Secure Sendにログイン</h1>
+      <p class="lead">ファイル送信は、登録済みの企業アカウントによるGoogle認証が必要です。ファイルを受け取る方は、通知メールのリンクから確認コードでダウンロードできます。</p>
+      <a class="button" href="/auth/google/login" id="login-link">Googleアカウントでログイン</a>
+      <p class="status" id="auth-status" role="status" aria-live="polite">ログイン状態を確認しています。</p>
+    </section>
+    <section class="card" id="workspace" hidden>
+      <div class="box-head">
+        <div><h1>ファイル送信</h1><p class="hint">契約企業の送信権限に基づいて操作できます。</p></div>
+        <button type="button" class="secondary" id="logout">ログアウト</button>
+      </div>
+      <div class="notice" id="account-status" role="status" aria-live="polite"></div>
+      <section id="compose-panel" hidden>
+        <form id="send-form">
+          <label for="sender-name">送信者氏名</label>
+          <input id="sender-name" type="text" maxlength="100" autocomplete="name" required>
+          <label for="to">宛先（To）</label>
+          <input id="to" type="text" autocomplete="off" placeholder="a@example.com, b@example.com" required>
+          <p class="hint">宛先（To）の方は、メールで届く確認コードを使ってダウンロードできます。</p>
+          <label for="cc">CC（任意）</label>
+          <input id="cc" type="text" autocomplete="off" placeholder="c@example.com">
+          <p class="hint">CCには送信通知のみ届き、ダウンロード権限はありません。</p>
+          <label for="message">メッセージ本文（編集可）</label>
+          <textarea id="message" maxlength="1800" rows="8"></textarea>
+          <p class="hint">本文のベース部分だけを、このブラウザにアカウント別で暗号化保存します。宛先や選択ファイル名は保存しません。共用端末では利用後にログアウトしてください。</p>
+          <label class="checkbox" for="include-filenames"><input id="include-filenames" type="checkbox" checked><span>ファイル名を送信メッセージ末尾に自動挿入する</span></label>
+          <div class="actions"><button type="button" class="secondary" id="reset-draft">本文設定を初期化</button><span class="hint" id="draft-status" role="status" aria-live="polite"></span></div>
+          <label for="files">ファイル（複数選択可）</label>
+          <input id="files" type="file" multiple required>
+          <p class="hint">1ファイル最大200MB。パスワード付きZIPは利用しないでください。</p>
+          <p class="notice">利用期限は7日間です。実際の保管・削除はサービスの運用ポリシーに従います。</p>
+          <h2>送信前プレビュー</h2>
+          <pre id="message-preview" aria-live="polite"></pre>
+          <div class="actions"><button type="submit" id="send-button">送信する</button></div>
+          <p class="status" id="send-status" role="status" aria-live="polite"></p>
+        </form>
+      </section>
+      <section class="divider" aria-label="送信履歴">
+        <h2>自分の送信履歴</h2>
+        <p class="hint">「URL発行回数」は実際のダウンロード完了数ではありません。</p>
+        <div class="table-wrap"><table><thead><tr><th>宛先</th><th>ファイル名</th><th>状態</th><th>URL発行回数</th><th>期限</th><th>操作</th></tr></thead><tbody id="history-rows"></tbody></table></div>
+        <p class="status" id="history-status" role="status" aria-live="polite"></p>
+      </section>
+    </section>
+  </main>
+  <footer>© 2026 atLIB Inc.</footer>
+</div>
+<noscript>このサービスの操作にはJavaScriptが必要です。</noscript>
+<script defer src="/commercial-assets/commercial.js"></script>
+</body>
+</html>
