@@ -1,6 +1,7 @@
 -- PHASE 3-B REVIEW CANDIDATE ONLY. Not referenced by migrations/ or the validation manifest.
 -- No seed, DDL execution, role creation, invoice finalization or production authorization is included.
 -- Point-in-time history uses monotonic append-only events; btree_gist is not required.
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 
 CREATE TABLE staff_principals (
   issuer TEXT NOT NULL, subject TEXT NOT NULL,
@@ -16,10 +17,16 @@ CREATE TABLE staff_principal_permissions (
 
 CREATE TABLE commercial_identity_approval_evidence (
   approval_reference TEXT PRIMARY KEY CHECK(length(btrim(approval_reference))>0),
+  organization_id UUID NOT NULL, operation_id TEXT NOT NULL UNIQUE,
   user_id UUID NOT NULL, issuer TEXT NOT NULL CHECK(issuer='https://accounts.google.com'),
   subject TEXT NOT NULL, email TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN('approved','revoked')),
   approved_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE(issuer,subject), UNIQUE(user_id)
+);
+CREATE TABLE commercial_identity_evidence_consumptions (
+  approval_reference TEXT PRIMARY KEY REFERENCES commercial_identity_approval_evidence(approval_reference),
+  organization_id UUID NOT NULL REFERENCES organizations(id), user_id UUID NOT NULL REFERENCES users(id),
+  operation_id TEXT NOT NULL UNIQUE, consumed_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE commercial_price_versions (
@@ -42,14 +49,22 @@ CREATE TABLE commercial_price_eligibility_events (
   effective_from DATE NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY(organization_id,channel,revision), UNIQUE(organization_id,channel,effective_from)
 );
+CREATE TABLE commercial_technical_policy_versions (
+  plan_id TEXT NOT NULL, version TEXT NOT NULL, policy JSONB NOT NULL,
+  policy_sha256 CHAR(64) NOT NULL CHECK(policy_sha256~'^[0-9a-f]{64}$'),
+  approval_reference TEXT NOT NULL CHECK(length(btrim(approval_reference))>0),
+  effective_from DATE NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY(plan_id,version), FOREIGN KEY(plan_id,version) REFERENCES plan_versions(plan_id,version),
+  CHECK(policy_sha256=encode(sha256(convert_to(policy::text,'UTF8')),'hex'))
+);
 CREATE TABLE commercial_contract_revisions (
   organization_id UUID NOT NULL REFERENCES organizations(id), revision INTEGER NOT NULL CHECK (revision>0),
   approval_reference TEXT NOT NULL CHECK(length(btrim(approval_reference))>0), effective_from DATE NOT NULL,
   event_type TEXT NOT NULL CHECK(event_type IN ('activated','changed','ended')),
   contracted_sender_seats INTEGER, price_version_id TEXT REFERENCES commercial_price_versions(price_version_id),
   eligibility_revision INTEGER, technical_plan_id TEXT, technical_plan_version TEXT, monthly_subtotal_yen BIGINT,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), CHECK(effective_from=date_trunc('month',effective_from)::date),
-  PRIMARY KEY (organization_id,revision), UNIQUE (organization_id,effective_from), UNIQUE (organization_id,approval_reference),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (organization_id,revision), UNIQUE (organization_id,approval_reference),
   FOREIGN KEY (technical_plan_id,technical_plan_version) REFERENCES plan_versions(plan_id,version),
   CHECK (((event_type='ended' AND contracted_sender_seats IS NULL AND price_version_id IS NULL
       AND eligibility_revision IS NULL AND technical_plan_id IS NULL AND technical_plan_version IS NULL AND monthly_subtotal_yen IS NULL)
@@ -118,7 +133,7 @@ CREATE TABLE commercial_billing_current_versions (
 );
 CREATE TABLE commercial_admin_operations (
   operation_id TEXT PRIMARY KEY, organization_id UUID NOT NULL REFERENCES organizations(id),
-  kind TEXT NOT NULL CHECK(kind IN ('organization_contract','membership','billing_finalize')),
+  kind TEXT NOT NULL CHECK(kind IN ('organization_contract','contract_schedule','contract_cancel','contract_monthly_apply','identity_register','membership','billing_finalize')),
   canonical_sha256 CHAR(64) NOT NULL CHECK(canonical_sha256~'^[0-9a-f]{64}$'),
   actor_issuer TEXT NOT NULL, actor_subject TEXT NOT NULL, approval_reference TEXT NOT NULL,
   completed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -146,6 +161,8 @@ BEGIN RAISE EXCEPTION 'Commercial history is append-only' USING ERRCODE='55000';
 $$;
 CREATE TRIGGER commercial_price_versions_append_only BEFORE UPDATE OR DELETE ON commercial_price_versions FOR EACH ROW EXECUTE FUNCTION commercial_history_append_only();
 CREATE TRIGGER commercial_identity_evidence_append_only BEFORE UPDATE OR DELETE ON commercial_identity_approval_evidence FOR EACH ROW EXECUTE FUNCTION commercial_history_append_only();
+CREATE TRIGGER commercial_identity_consumptions_append_only BEFORE UPDATE OR DELETE ON commercial_identity_evidence_consumptions FOR EACH ROW EXECUTE FUNCTION commercial_history_append_only();
+CREATE TRIGGER commercial_technical_policy_append_only BEFORE UPDATE OR DELETE ON commercial_technical_policy_versions FOR EACH ROW EXECUTE FUNCTION commercial_history_append_only();
 CREATE TRIGGER commercial_price_eligibility_append_only BEFORE UPDATE OR DELETE ON commercial_price_eligibility_events FOR EACH ROW EXECUTE FUNCTION commercial_history_append_only();
 CREATE TRIGGER commercial_contract_cancellations_append_only BEFORE UPDATE OR DELETE ON commercial_contract_schedule_cancellations FOR EACH ROW EXECUTE FUNCTION commercial_history_append_only();
 CREATE TRIGGER commercial_contract_revisions_append_only BEFORE UPDATE OR DELETE ON commercial_contract_revisions FOR EACH ROW EXECUTE FUNCTION commercial_history_append_only();
@@ -163,7 +180,7 @@ CREATE FUNCTION commercial_monotonic_event_guard() RETURNS TRIGGER LANGUAGE plpg
 DECLARE last_date DATE; last_revision INTEGER; price commercial_price_versions%ROWTYPE;
   eligibility commercial_price_eligibility_events%ROWTYPE; plan_limit INTEGER; expected_amount BIGINT;
 BEGIN
-  IF NEW.effective_from < date_trunc('month',(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Tokyo'))::date THEN
+  IF NEW.effective_from < (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Tokyo')::date THEN
     RAISE EXCEPTION 'retroactive commercial event is prohibited' USING ERRCODE='23514';
   END IF;
   IF TG_TABLE_NAME='commercial_price_versions' THEN
@@ -178,6 +195,10 @@ BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('commercial-contract:'||NEW.organization_id::text,0));
     PERFORM 1 FROM organizations WHERE id=NEW.organization_id FOR UPDATE;
     SELECT max(effective_from),max(revision) INTO last_date,last_revision FROM commercial_contract_revisions WHERE organization_id=NEW.organization_id;
+    IF last_revision IS NOT NULL AND (NEW.event_type IN('changed','ended') OR NEW.revision>1)
+       AND NEW.effective_from<>date_trunc('month',NEW.effective_from)::date THEN
+      RAISE EXCEPTION 'contract changes and endings must start on a month boundary' USING ERRCODE='23514';
+    END IF;
     IF NEW.event_type<>'ended' THEN
       SELECT * INTO price FROM commercial_price_versions WHERE price_version_id=NEW.price_version_id FOR SHARE;
       SELECT sender_limit INTO plan_limit FROM plan_versions WHERE plan_id=NEW.technical_plan_id AND version=NEW.technical_plan_version FOR SHARE;
@@ -199,7 +220,9 @@ BEGIN
       IF NEW.monthly_subtotal_yen IS DISTINCT FROM expected_amount THEN RAISE EXCEPTION 'contract amount mismatch' USING ERRCODE='23514'; END IF;
     END IF;
   END IF;
-  IF last_date IS NOT NULL AND NEW.effective_from<=last_date THEN RAISE EXCEPTION 'effective date must increase' USING ERRCODE='23514'; END IF;
+  IF last_date IS NOT NULL AND (NEW.effective_from<last_date OR (NEW.effective_from=last_date AND NOT EXISTS(
+     SELECT 1 FROM commercial_contract_schedule_cancellations x WHERE x.organization_id=NEW.organization_id AND x.contract_revision=last_revision))) THEN
+    RAISE EXCEPTION 'effective date must increase unless the prior reservation was cancelled' USING ERRCODE='23514'; END IF;
   IF last_revision IS NULL AND NEW.revision<>1 THEN RAISE EXCEPTION 'first revision must be one' USING ERRCODE='23514'; END IF;
   IF last_revision IS NOT NULL AND NEW.revision<>last_revision+1 THEN RAISE EXCEPTION 'revision must increase by one' USING ERRCODE='23514'; END IF;
   RETURN NEW;
@@ -226,14 +249,15 @@ $$;
 CREATE TRIGGER commercial_contract_schedule_cancel_validate BEFORE INSERT ON commercial_contract_schedule_cancellations FOR EACH ROW EXECUTE FUNCTION commercial_contract_cancellation_guard();
 
 CREATE FUNCTION commercial_entitlement_snapshot_guard() RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
-DECLARE c commercial_contract_revisions%ROWTYPE; p commercial_price_versions%ROWTYPE; eligibility commercial_price_eligibility_events%ROWTYPE;
+DECLARE c commercial_contract_revisions%ROWTYPE; p commercial_price_versions%ROWTYPE; eligibility commercial_price_eligibility_events%ROWTYPE; approved_policy JSONB;
 BEGIN
   SELECT * INTO c FROM commercial_contract_revisions WHERE organization_id=NEW.organization_id AND revision=NEW.contract_revision FOR SHARE;
   SELECT * INTO p FROM commercial_price_versions WHERE price_version_id=NEW.price_version_id FOR SHARE;
+  SELECT policy INTO approved_policy FROM commercial_technical_policy_versions WHERE plan_id=NEW.technical_plan_id AND version=NEW.technical_plan_version FOR SHARE;
   IF c.event_type='ended' OR c.price_version_id<>NEW.price_version_id OR c.contracted_sender_seats<>NEW.contracted_sender_seats
      OR c.technical_plan_id<>NEW.technical_plan_id OR c.technical_plan_version<>NEW.technical_plan_version
      OR c.monthly_subtotal_yen IS DISTINCT FROM NEW.monthly_subtotal_yen OR c.effective_from<>NEW.effective_from
-     OR p.effective_from>c.effective_from OR EXISTS(SELECT 1 FROM commercial_contract_schedule_cancellations x
+     OR p.effective_from>c.effective_from OR approved_policy IS DISTINCT FROM NEW.technical_policy OR EXISTS(SELECT 1 FROM commercial_contract_schedule_cancellations x
        WHERE x.organization_id=c.organization_id AND x.contract_revision=c.revision) THEN
     RAISE EXCEPTION 'snapshot does not match approved contract' USING ERRCODE='23514';
   END IF;
@@ -335,9 +359,65 @@ BEGIN
   allowed:=FOUND; RETURN allowed;
 END;
 $$;
+CREATE FUNCTION commercial_customer_set_sender(p_organization_id UUID,p_actor_user_id UUID,p_target_user_id UUID,p_enabled BOOLEAN) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE sender_limit_value INTEGER; active_count INTEGER;
+BEGIN
+  IF NOT public.commercial_customer_admin_authorized_for_write(p_organization_id,p_actor_user_id) THEN RETURN false; END IF;
+  IF p_enabled THEN
+    SELECT v.sender_limit INTO sender_limit_value FROM public.organization_plan_assignments a
+      JOIN public.plan_versions v ON v.plan_id=a.plan_id AND v.version=a.version
+      JOIN LATERAL(SELECT event_type,technical_plan_id,technical_plan_version,contracted_sender_seats FROM public.commercial_contract_revisions c
+        WHERE c.organization_id=a.organization_id AND c.effective_from<=(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Tokyo')::date
+        AND NOT EXISTS(SELECT 1 FROM public.commercial_contract_schedule_cancellations x WHERE x.organization_id=c.organization_id AND x.contract_revision=c.revision)
+        ORDER BY c.effective_from DESC,c.revision DESC LIMIT 1) c ON true
+      WHERE a.organization_id=p_organization_id AND c.event_type<>'ended' AND c.technical_plan_id=a.plan_id
+        AND c.technical_plan_version=a.version AND c.contracted_sender_seats=v.sender_limit
+        AND EXISTS(SELECT 1 FROM public.send_usage_periods p WHERE p.organization_id=a.organization_id
+          AND (p.allowance->>'startsAt')::bigint<=extract(epoch FROM clock_timestamp())*1000
+          AND (p.allowance->>'endsAt')::bigint>extract(epoch FROM clock_timestamp())*1000
+          AND (p.allowance->>'sendingEnabled')::boolean=true AND (p.allowance->>'contractedSenders')::int=v.sender_limit);
+    IF sender_limit_value IS NULL THEN RAISE EXCEPTION 'active allowance not found' USING ERRCODE='23514'; END IF;
+    SELECT count(*)::int INTO active_count FROM public.memberships m JOIN public.users u ON u.id=m.user_id
+      WHERE m.organization_id=p_organization_id AND m.status='active' AND m.can_send=true AND u.status='active';
+    IF active_count>=sender_limit_value AND NOT EXISTS(SELECT 1 FROM public.memberships WHERE organization_id=p_organization_id AND user_id=p_target_user_id AND can_send=true) THEN
+      RAISE EXCEPTION 'sender limit reached' USING ERRCODE='23514'; END IF;
+  END IF;
+  UPDATE public.memberships SET can_send=p_enabled WHERE organization_id=p_organization_id AND user_id=p_target_user_id
+    AND status='active' AND EXISTS(SELECT 1 FROM public.users u WHERE u.id=p_target_user_id AND u.status='active');
+  RETURN FOUND;
+END;
+$$;
+CREATE FUNCTION commercial_customer_suspend_member(p_organization_id UUID,p_actor_user_id UUID,p_target_user_id UUID) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE target_role TEXT; target_status TEXT; active_admins INTEGER;
+BEGIN
+  IF NOT public.commercial_customer_admin_authorized_for_write(p_organization_id,p_actor_user_id) THEN RETURN false; END IF;
+  SELECT role,status INTO target_role,target_status FROM public.memberships WHERE organization_id=p_organization_id AND user_id=p_target_user_id FOR UPDATE;
+  IF target_role='admin' AND target_status='active' THEN
+    SELECT count(*)::int INTO active_admins FROM public.memberships m JOIN public.users u ON u.id=m.user_id
+      WHERE m.organization_id=p_organization_id AND m.role='admin' AND m.status='active' AND u.status='active';
+    IF active_admins<=1 THEN RAISE EXCEPTION 'last active admin' USING ERRCODE='23514'; END IF;
+  END IF;
+  UPDATE public.memberships SET status='suspended',can_send=false WHERE organization_id=p_organization_id AND user_id=p_target_user_id;
+  RETURN FOUND;
+END;
+$$;
+CREATE FUNCTION commercial_staff_stop_senders(p_issuer TEXT,p_subject TEXT,p_organization_id UUID) RETURNS INTEGER
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE changed INTEGER;
+BEGIN
+  IF NOT public.commercial_staff_authorized_for_write(p_issuer,p_subject,'contracts:write') THEN RAISE EXCEPTION 'staff authorization denied' USING ERRCODE='42501'; END IF;
+  UPDATE public.memberships SET can_send=false WHERE organization_id=p_organization_id AND can_send=true;
+  GET DIAGNOSTICS changed=ROW_COUNT; RETURN changed;
+END;
+$$;
 REVOKE ALL ON FUNCTION commercial_staff_is_authorized(TEXT,TEXT,TEXT) FROM PUBLIC;
 REVOKE ALL ON FUNCTION commercial_staff_authorized_for_write(TEXT,TEXT,TEXT) FROM PUBLIC;
 REVOKE ALL ON FUNCTION commercial_customer_admin_authorized_for_write(UUID,UUID) FROM PUBLIC;
+REVOKE ALL ON FUNCTION commercial_customer_set_sender(UUID,UUID,UUID,BOOLEAN) FROM PUBLIC;
+REVOKE ALL ON FUNCTION commercial_customer_suspend_member(UUID,UUID,UUID) FROM PUBLIC;
+REVOKE ALL ON FUNCTION commercial_staff_stop_senders(TEXT,TEXT,UUID) FROM PUBLIC;
 
 -- Selection rule: latest effective_from <= target date; an 'ended' event means no active contract.
 -- Retroactive inserts and in-place period closure are prohibited. Future cancellation requires a new event.

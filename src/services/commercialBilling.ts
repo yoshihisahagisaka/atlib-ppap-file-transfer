@@ -13,10 +13,11 @@ async function authorize(client: UsageSqlClient, identity: VerifiedIapGoogleIden
 export interface BillingPreview {
   organizationId: string; billingMonth: string; contractRevision: number; priceVersionId: CommercialPriceVersionId;
   contractedSenderSeats: number; subtotalYen: number; taxExcluded: true; prorationApplied: false;
+  statementVersion?: number; approvalReference?: string; operationId?: string;
 }
 
 async function previewIn(client: UsageSqlClient, organizationId: string, billingMonth: string): Promise<BillingPreview> {
-  const result = await client.query(`SELECT cr.revision,cr.event_type,cr.price_version_id,cr.contracted_sender_seats,cr.monthly_subtotal_yen,p.rules FROM commercial_contract_revisions cr LEFT JOIN commercial_price_versions p ON p.price_version_id=cr.price_version_id WHERE cr.organization_id=$1 AND cr.effective_from<=$2::date AND NOT EXISTS(SELECT 1 FROM commercial_contract_schedule_cancellations x WHERE x.organization_id=cr.organization_id AND x.contract_revision=cr.revision) ORDER BY cr.effective_from DESC,cr.revision DESC LIMIT 1`, [organizationId, billingMonth]);
+  const result = await client.query(`SELECT cr.revision,cr.event_type,cr.price_version_id,cr.contracted_sender_seats,cr.monthly_subtotal_yen,p.rules FROM commercial_contract_revisions cr LEFT JOIN commercial_price_versions p ON p.price_version_id=cr.price_version_id WHERE cr.organization_id=$1 AND cr.effective_from<($2::date+INTERVAL '1 month') AND NOT EXISTS(SELECT 1 FROM commercial_contract_schedule_cancellations x WHERE x.organization_id=cr.organization_id AND x.contract_revision=cr.revision) ORDER BY cr.effective_from DESC,cr.revision DESC LIMIT 1`, [organizationId, billingMonth]);
   const row = result.rows[0];
   if (!row || row.event_type === 'ended') throw new Error('BILLING_CONTRACT_NOT_FOUND');
   const priceVersionId = String(row.price_version_id) as CommercialPriceVersionId;
@@ -28,8 +29,8 @@ async function previewIn(client: UsageSqlClient, organizationId: string, billing
 
 export function billingCsv(rows: readonly BillingPreview[]): Buffer {
   const cell = (value: unknown): string => { let text = String(value); if (/^[\s\x00-\x1f]*[=+\-@]/u.test(text)) text = `'${text}`; return `"${text.replace(/"/g, '""')}"`; };
-  const lines = [['organization_id', 'billing_month', 'contract_revision', 'price_version_id', 'contracted_sender_seats', 'subtotal_yen', 'tax_excluded'].map(cell).join(',')];
-  for (const row of rows) lines.push([row.organizationId, row.billingMonth, row.contractRevision, row.priceVersionId, row.contractedSenderSeats, row.subtotalYen, 'true'].map(cell).join(','));
+  const lines = [['organization_id', 'billing_month', 'statement_version', 'approval_reference', 'operation_id', 'contract_revision', 'price_version_id', 'contracted_sender_seats', 'subtotal_yen', 'tax_excluded'].map(cell).join(',')];
+  for (const row of rows) lines.push([row.organizationId, row.billingMonth, row.statementVersion ?? '', row.approvalReference ?? '', row.operationId ?? '', row.contractRevision, row.priceVersionId, row.contractedSenderSeats, row.subtotalYen, 'true'].map(cell).join(','));
   return Buffer.from(`\ufeff${lines.join('\r\n')}\r\n`, 'utf8');
 }
 
@@ -51,10 +52,10 @@ export class CommercialBillingService {
     try {
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
       await authorize(client, identity, 'billing:preview', false);
-      const result = await client.query(`SELECT s.organization_id,s.billing_month,s.statement_version,s.subtotal_yen,l.contract_revision,l.evidence FROM commercial_billing_current_versions v JOIN commercial_billing_statements s ON s.organization_id=v.organization_id AND s.billing_month=v.billing_month AND s.statement_version=v.statement_version JOIN commercial_billing_statement_lines l ON l.organization_id=s.organization_id AND l.billing_month=s.billing_month AND l.statement_version=s.statement_version WHERE s.organization_id=$1 AND s.billing_month=$2::date AND s.state IN('finalized','corrected') AND l.line_number=1`, [organizationId, billingMonth]);
+      const result = await client.query(`SELECT s.organization_id,to_char(s.billing_month,'YYYY-MM-DD') AS billing_month,s.statement_version,s.approval_reference,s.operation_id,s.subtotal_yen,l.contract_revision,l.evidence FROM commercial_billing_current_versions v JOIN commercial_billing_statements s ON s.organization_id=v.organization_id AND s.billing_month=v.billing_month AND s.statement_version=v.statement_version JOIN commercial_billing_statement_lines l ON l.organization_id=s.organization_id AND l.billing_month=s.billing_month AND l.statement_version=s.statement_version WHERE s.organization_id=$1 AND s.billing_month=$2::date AND s.state IN('finalized','corrected') AND l.line_number=1`, [organizationId, billingMonth]);
       const row = result.rows[0]; if (!row || result.rows.length !== 1) throw new Error('FINAL_BILLING_NOT_FOUND');
       const evidence = row.evidence as Record<string, unknown>;
-      const csv = billingCsv([{ organizationId: String(row.organization_id), billingMonth: String(row.billing_month).slice(0, 10), contractRevision: Number(row.contract_revision), priceVersionId: String(evidence.priceVersionId) as CommercialPriceVersionId, contractedSenderSeats: Number(evidence.contractedSenderSeats), subtotalYen: Number(row.subtotal_yen), taxExcluded: true, prorationApplied: false }]);
+      const csv = billingCsv([{ organizationId: String(row.organization_id), billingMonth: String(row.billing_month), statementVersion: Number(row.statement_version), approvalReference: String(row.approval_reference), operationId: String(row.operation_id), contractRevision: Number(row.contract_revision), priceVersionId: String(evidence.priceVersionId) as CommercialPriceVersionId, contractedSenderSeats: Number(evidence.contractedSenderSeats), subtotalYen: Number(row.subtotal_yen), taxExcluded: true, prorationApplied: false }]);
       await client.query('COMMIT'); return csv;
     } catch (error) { try { await client.query('ROLLBACK'); } catch {} throw error; } finally { client.release(); }
   }
@@ -75,7 +76,7 @@ export class CommercialBillingService {
       const ended = await client.query(`SELECT ($1::date+INTERVAL '1 month')::date<=$2::date AS ended`, [input.billingMonth, jstToday]);
       if (ended.rows[0]?.ended !== true) throw new Error('BILLING_MONTH_NOT_ENDED');
       const value = await previewIn(client, input.organizationId, input.billingMonth);
-      const current = await client.query('SELECT statement_version FROM commercial_billing_current_versions WHERE organization_id=$1 AND billing_month=$2 FOR UPDATE', [input.organizationId, input.billingMonth]);
+      const current = await client.query('SELECT statement_version FROM commercial_billing_current_versions WHERE organization_id=$1 AND billing_month=$2', [input.organizationId, input.billingMonth]);
       const currentVersion = current.rows[0]?.statement_version == null ? null : Number(current.rows[0].statement_version);
       const version = currentVersion === null ? 1 : currentVersion + 1;
       const state = currentVersion === null ? 'finalized' : 'corrected';

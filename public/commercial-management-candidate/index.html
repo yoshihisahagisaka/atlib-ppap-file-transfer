@@ -6,4 +6,8 @@
 <section><h2>利用状況</h2><dl id="usage"></dl><p class="status" id="usage-status"></p></section>
 <section><h2>利用者</h2><div class="table"><table><thead><tr><th>登録済みログイン識別情報</th><th>権限</th><th>所属状態</th><th>利用者状態</th><th>送信</th></tr></thead><tbody id="users"></tbody></table></div><button id="users-next" type="button">次へ</button><p class="status" id="users-status"></p></section>
 <section><h2>送信履歴／監査</h2><p>既存の期間指定read-only監査APIを利用します。公開・請求確定・権限変更操作はありません。</p></section>
+<section aria-labelledby="operations-title"><h2 id="operations-title">管理操作（候補）</h2>
+<form id="sender-form"><label>利用者UUID <input name="targetUserId" required autocomplete="off"></label><label><input name="enabled" type="checkbox">送信を許可</label><label>操作ID <input name="operationId" required autocomplete="off"></label><button type="submit">送信権限を更新</button></form>
+<form id="suspend-form"><label>利用者UUID <input name="targetUserId" required autocomplete="off"></label><label>操作ID <input name="operationId" required autocomplete="off"></label><button type="submit">利用者を停止</button></form>
+<p id="operation-status" class="status" role="status"></p></section>
 </main><script defer src="management.js"></script></body></html>

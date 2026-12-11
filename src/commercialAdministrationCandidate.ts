@@ -40,7 +40,7 @@ export function createCommercialAdministrationCandidateApp(options: CommercialAd
   app.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); res.setHeader('Pragma', 'no-cache'); next(); });
   app.use(rateLimit); app.use(express.json({ limit: '16kb', strict: true }));
   app.use('/api/staff', createCommercialStaffRouter(new CommercialStaffManagementService(options.staffReadPool), options.expectedIapAudience, options.expectedOrigin, options.verifyStaffAssertion));
-  app.use('/api/staff-write', createStaffWriteRouter(staffAdministration, billing, options.expectedIapAudience, options.expectedOrigin, options.verifyStaffAssertion));
+  app.use('/api/staff-write', createStaffWriteRouter(staffAdministration, billing, options.expectedIapAudience, options.expectedOrigin, options.verifyStaffAssertion, now));
   app.use('/api/customer-admin', options.customerAuthentication, createCustomerAdministrationRouter(customerAdministration, options.expectedOrigin));
   app.use((_req, res) => res.status(404).json({ error: 'NOT_FOUND' }));
   const errors: ErrorRequestHandler = (error, _req, res, _next) => {

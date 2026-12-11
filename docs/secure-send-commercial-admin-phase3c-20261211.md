@@ -29,16 +29,35 @@ This candidate follows PR #22 comment 7608497795 and the approval in comment 760
 
 The staff candidate renders organization lists, details, and server-calculated price previews with safe DOM construction. Write routes and UI remain unmounted. Customer administration is confined to the authenticated tenant's membership and usage data. Neither candidate can access file contents, transfer tokens, OTP values, storage secrets, or cross-tenant administration.
 
+## Final operational integration candidate
+
+- An initial `activated` contract starts on its real JST approval date. Its usage period remains the full JST calendar month, approved capacity and price are not prorated, and no retroactive contract event is inserted.
+- A `changed` or `ended` event is an append-only reservation for the first day of a future month. Scheduling does not modify the current plan assignment or allowance. The latest future reservation can be cancelled only by an append-only cancellation record.
+- The manual monthly-apply endpoint is the first operational adapter. It uses a distinct approved operation, the organization advisory lock, the DB-approved snapshot/policy, and the existing allowance transaction. No scheduler is enabled in this candidate.
+- An `ended` monthly event disables sender permissions while preserving memberships, receiving, history, usage, billing and cancellation access.
+- Identity registration consumes exactly one pre-approved evidence row bound to organization UUID, operation ID, approval reference, user UUID, Google issuer/subject and email. Email alone is never an identity or tenant join key.
+- Customer sender and suspension writes go only through fixed `SECURITY DEFINER` functions. Staff cannot directly mutate the billing current-version pointer. PUBLIC cannot create objects in the application schema or execute the privileged functions.
+- Billing CSV evidence includes statement version, approval reference and operation ID. Initial mid-month contracts are included in that month at the unchanged full-month approved price; an `ended` event effective on the next month boundary excludes that next month.
+- The responsive candidate management screen uses same-origin JSON routes and safe DOM construction. It remains unmounted and is not a production authorization surface.
+
+## Monthly operating sequence
+
+1. Staff records a separately approved future contract reservation through `POST /api/staff-write/contracts/schedule`.
+2. Before its effective date, cancellation uses `POST /api/staff-write/contracts/cancel`; no current allowance is changed.
+3. On the JST month boundary, an operator submits a new operation ID and approval reference to `POST /api/staff-write/contracts/monthly-apply`.
+4. A lost response is resolved with the read-only operation reconciliation before any retry. A mismatch is STOP; no compensation or automatic duplicate application is attempted.
+5. Billing finalization/correction and current CSV remain separate HTTP operations with fixed evidence and append-only statements.
+
 ## Remaining gates
 
-Formal migration numbering and ledger changes, real database roles and secrets, staff registration operations, effective price dates, real contract approval references, accounting CSV transfer, operational tooling for uncertain commits, scheduling, deployment, traffic changes, and production enablement require separate approval. General publication remains NO-GO.
+Formal migration numbering and ledger changes, real database roles and secrets, staff/identity evidence insertion, effective price dates, real approval references, accounting CSV transfer, scheduler enablement, deployment, traffic changes, and production enablement require separate approval. Revenue-return conditions remain undecided and are not represented by schema, seed, calculation or UI. General publication remains NO-GO.
 
 ## Residual-correction boundary
 
 - Entitlement snapshot hashes are generated with the same PostgreSQL `sha256(convert_to(jsonb::text,'UTF8'))` expression enforced by the candidate DDL. The operation hash remains a separate application-level canonical SHA-256 and is never substituted for the database snapshot hash.
-- Immediate provisioning accepts only the current JST month boundary. Future contract reservations, cancellations, ended-contract application, and monthly activation are append-only schema candidates but have no enabled HTTP write route or scheduler in this phase; a future event cannot be applied immediately as a plan assignment or allowance.
+- Immediate provisioning accepts the current JST date and grants the unchanged full calendar-month allowance without proration. Future reservations, cancellation, ended application and manual monthly application have isolated HTTP candidates; none is mounted or scheduled.
 - Initial administrator creation requires a pre-existing approved identity-evidence row matching approval reference, UUID, verified Google issuer and subject, and email. Evidence acquisition and insertion remain a separately approved operation.
 - Customer operation hashes are calculated by the server from organization, actor, action, target, and requested state. Authorization and organization locking occur before a prior global operation ID is examined.
 - Billing selection reads the latest non-cancelled event effective at the target JST month boundary, including an `ended` event. An ended month is not billed. Final CSV is read from the authorized current-version pointer, never from an unfinalized preview.
 - Separate read, staff-write, and customer-write pool composition is provided only by `createCommercialAdministrationCandidateApp`; no existing Upload or staff server imports or mounts it.
-- A real operational CLI for unknown commits, contract schedule/cancellation routes, ended-contract scheduling, customer invitation/identity proof, price/eligibility administration, write UI, and accounting handoff are intentionally not implemented and remain separate gates.
+- Production mounting, scheduler activation, approval-evidence insertion, price/eligibility administration and accounting handoff remain separate gates. Read-only operation reconciliation is mandatory after an unknown commit outcome.

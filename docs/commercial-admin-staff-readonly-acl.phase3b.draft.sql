@@ -7,6 +7,7 @@ GRANT SELECT(organization_id,revision,effective_from,event_type,contracted_sende
 GRANT SELECT(organization_id,contract_revision) ON commercial_contract_schedule_cancellations TO commercial_staff_readonly;
 GRANT SELECT(price_version_id,channel,currency,tax_treatment,effective_from,rules) ON commercial_price_versions TO commercial_staff_readonly;
 GRANT SELECT(organization_id,channel,revision,state,effective_from) ON commercial_price_eligibility_events TO commercial_staff_readonly;
+GRANT SELECT(plan_id,version,policy,effective_from) ON commercial_technical_policy_versions TO commercial_staff_readonly;
 GRANT SELECT(organization_id,period_id,allowance,consumed_bytes,reserved_bytes,extra_bytes) ON send_usage_periods TO commercial_staff_readonly;
 GRANT SELECT(organization_id,billing_month,statement_version,state,subtotal_yen,finalized_at) ON commercial_billing_statements TO commercial_staff_readonly;
 GRANT SELECT(organization_id,billing_month,statement_version) ON commercial_billing_current_versions TO commercial_staff_readonly;
