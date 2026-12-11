@@ -24,6 +24,8 @@ import { hashDownloadToken, safeEqual } from './services/tokenService';
 import { createRateLimiter } from './middleware/rateLimit';
 import { assertCustomerAdmin, AuthorizationDenied } from './domain/tenantAuthorization';
 import { UsageError } from './domain/commercialUsage';
+import { CommercialManagementService } from './services/commercialManagement';
+import { createCommercialManagementRouter } from './routes/commercialManagementRoutes';
 
 /** Opt-in composition of the existing server and OIDC protocol, not an additional auth service. */
 export function mountCommercialUpload(app: Express, pool: Pool, storage: StorageService,
@@ -96,6 +98,8 @@ export function mountCommercialUpload(app: Express, pool: Pool, storage: Storage
         consumedBytes:view.period.consumedBytes,reservedBytes:view.period.reservedBytes,extraBytes:view.period.extraBytes,
         remainingBytes:view.remainingBytes,sendingRestricted:view.sendingRestricted});
   }));
+  app.use('/api/management',createRateLimiter({windowMs:60000,maxRequests:30}),
+    createCommercialManagementRouter(new CommercialManagementService(pool)));
   app.use('/api/audit-logs',createRateLimiter({windowMs:60000,maxRequests:10}),createHistoryExportRouter(
     new HistoryExportService(pool,config.commercial?.exportLimits ?? {maxDays:90,maxRows:10000,maxBytes:10*1024*1024})));
   // The legacy global audit query is never mounted in customer mode.

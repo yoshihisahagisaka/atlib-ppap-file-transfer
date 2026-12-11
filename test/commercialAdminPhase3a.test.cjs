@@ -1,0 +1,29 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const root=path.resolve(__dirname,'..');
+
+test('Phase 3-A schema stays outside migrations and models tenant-qualified immutable history',()=>{
+  const relative='docs/commercial-admin-billing-schema.phase3a.draft.sql';
+  const sql=fs.readFileSync(path.join(root,relative),'utf8');
+  const manifest=fs.readFileSync(path.join(root,'docs/secure-send-validation-migration-manifest-20261018.json'),'utf8');
+  assert.equal(manifest.includes(relative),false);
+  assert.match(sql,/REVIEW CANDIDATE ONLY/);assert.match(sql,/PRIMARY KEY \(organization_id,revision\)/);
+  assert.match(sql,/FOREIGN KEY \(organization_id,contract_revision\)/);
+  assert.match(sql,/EXCLUDE USING gist \(organization_id WITH =,effective_period WITH &&\)/);
+  assert.match(sql,/full_month_capacity_bytes=contracted_sender_seats\*5000000000/);
+  assert.match(sql,/commercial_contract_revisions_append_only/);assert.match(sql,/commercial_billing_statements_state_guard/);
+  assert.doesNotMatch(sql,/INSERT INTO|GRANT .* TO send_runtime/i);
+});
+
+test('management UI candidate is unmounted, responsive, CSP restricted and uses safe DOM construction',()=>{
+  const html=fs.readFileSync(path.join(root,'public/commercial-management-candidate/index.html'),'utf8');
+  const js=fs.readFileSync(path.join(root,'public/commercial-management-candidate/management.js'),'utf8');
+  const css=fs.readFileSync(path.join(root,'public/commercial-management-candidate/management.css'),'utf8');
+  const server=fs.readFileSync(path.join(root,'src/upload-server.ts'),'utf8');
+  assert.match(html,/Content-Security-Policy/);assert.match(html,/connect-src 'self'/);assert.doesNotMatch(html,/<script(?![^>]*src=)/);
+  assert.match(js,/textContent/);assert.doesNotMatch(js,/innerHTML|insertAdjacentHTML|document\.write/);
+  assert.match(css,/@media\(max-width:540px\)/);assert.equal(server.includes('commercial-management-candidate'),false);
+});
