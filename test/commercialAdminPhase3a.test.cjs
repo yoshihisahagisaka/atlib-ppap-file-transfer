@@ -12,10 +12,20 @@ test('Phase 3-A schema stays outside migrations and models tenant-qualified immu
   assert.equal(manifest.includes(relative),false);
   assert.match(sql,/REVIEW CANDIDATE ONLY/);assert.match(sql,/PRIMARY KEY \(organization_id,revision\)/);
   assert.match(sql,/FOREIGN KEY \(organization_id,contract_revision\)/);
-  assert.match(sql,/EXCLUDE USING gist \(organization_id WITH =,effective_period WITH &&\)/);
+  assert.match(sql,/commercial_contract_revisions_monotonic/);assert.doesNotMatch(sql,/EXCLUDE USING gist|CREATE EXTENSION btree_gist/);
   assert.match(sql,/full_month_capacity_bytes=contracted_sender_seats\*5000000000/);
   assert.match(sql,/commercial_contract_revisions_append_only/);assert.match(sql,/commercial_billing_statements_state_guard/);
+  assert.match(sql,/commercial_billing_lines_preview_only/);assert.match(sql,/commercial_billing_statements_preview_insert/);
+  assert.match(sql,/canonical_payload/);assert.match(sql,/source_order_id,source_revision/);
   assert.doesNotMatch(sql,/INSERT INTO|GRANT .* TO send_runtime/i);
+});
+
+test('staff candidate is independent, unmounted and safely renders explicit read-only data',()=>{
+ const html=fs.readFileSync(path.join(root,'public/commercial-staff-candidate/index.html'),'utf8');
+ const js=fs.readFileSync(path.join(root,'public/commercial-staff-candidate/staff.js'),'utf8');
+ const upload=fs.readFileSync(path.join(root,'src/upload-server.ts'),'utf8');
+ assert.match(html,/Content-Security-Policy/);assert.match(js,/textContent/);assert.doesNotMatch(js,/innerHTML|document\.write/);
+ assert.equal(upload.includes('commercial-staff-candidate'),false);
 });
 
 test('management UI candidate is unmounted, responsive, CSP restricted and uses safe DOM construction',()=>{
