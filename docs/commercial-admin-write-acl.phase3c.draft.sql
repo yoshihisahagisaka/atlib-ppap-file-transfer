@@ -5,6 +5,7 @@ GRANT USAGE ON SCHEMA public TO commercial_staff_writer,commercial_customer_admi
 GRANT EXECUTE ON FUNCTION commercial_staff_authorized_for_write(TEXT,TEXT,TEXT) TO commercial_staff_writer;
 GRANT EXECUTE ON FUNCTION commercial_staff_is_authorized(TEXT,TEXT,TEXT) TO commercial_staff_writer;
 GRANT EXECUTE ON FUNCTION commercial_staff_stop_senders(TEXT,TEXT,UUID) TO commercial_staff_writer;
+GRANT EXECUTE ON FUNCTION commercial_monthly_apply_exists(UUID,DATE) TO commercial_staff_writer;
 GRANT EXECUTE ON FUNCTION commercial_customer_admin_authorized_for_write(UUID,UUID) TO commercial_customer_admin_writer;
 GRANT EXECUTE ON FUNCTION commercial_customer_set_sender(UUID,UUID,UUID,BOOLEAN) TO commercial_customer_admin_writer;
 GRANT EXECUTE ON FUNCTION commercial_customer_suspend_member(UUID,UUID,UUID) TO commercial_customer_admin_writer;

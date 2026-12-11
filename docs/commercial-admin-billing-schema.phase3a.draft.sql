@@ -412,12 +412,18 @@ BEGIN
   GET DIAGNOSTICS changed=ROW_COUNT; RETURN changed;
 END;
 $$;
+CREATE FUNCTION commercial_monthly_apply_exists(p_organization_id UUID,p_effective_date DATE) RETURNS BOOLEAN
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+  SELECT EXISTS(SELECT 1 FROM public.audit_logs WHERE event IN('commercial_contract_monthly_applied','commercial_contract_ended')
+    AND detail->>'organizationId'=p_organization_id::text AND detail->>'effectiveDate'=p_effective_date::text)
+$$;
 REVOKE ALL ON FUNCTION commercial_staff_is_authorized(TEXT,TEXT,TEXT) FROM PUBLIC;
 REVOKE ALL ON FUNCTION commercial_staff_authorized_for_write(TEXT,TEXT,TEXT) FROM PUBLIC;
 REVOKE ALL ON FUNCTION commercial_customer_admin_authorized_for_write(UUID,UUID) FROM PUBLIC;
 REVOKE ALL ON FUNCTION commercial_customer_set_sender(UUID,UUID,UUID,BOOLEAN) FROM PUBLIC;
 REVOKE ALL ON FUNCTION commercial_customer_suspend_member(UUID,UUID,UUID) FROM PUBLIC;
 REVOKE ALL ON FUNCTION commercial_staff_stop_senders(TEXT,TEXT,UUID) FROM PUBLIC;
+REVOKE ALL ON FUNCTION commercial_monthly_apply_exists(UUID,DATE) FROM PUBLIC;
 
 -- Selection rule: latest effective_from <= target date; an 'ended' event means no active contract.
 -- Retroactive inserts and in-place period closure are prohibited. Future cancellation requires a new event.

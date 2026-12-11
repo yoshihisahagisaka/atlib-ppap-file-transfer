@@ -6,9 +6,9 @@
   "requiredExistingLedger": ["001_init.sql","002_transfer_groups.sql","003_sender_name.sql","004_group_download.sql","006_recipient_cc.sql","007_tenant_foundation.sql","008_commercial_transfer_connection.sql","009_commercial_usage.sql","010_validation_runtime_acl.sql"],
   "roleBootstrap": {"path":"docs/commercial-admin-role-bootstrap.phase4a.sql","bytes":1686,"sha256":"7f7b61bd52b76be7bf0430f344af32f8499efa25b481ac4f43088247bb993dff","gitBlob":"57e32928840139f9c6edd23520acd7728d68d9f2"},
   "entries": [
-    {"ledgerName":"011_commercial_admin_schema.sql","path":"docs/commercial-admin-billing-schema.phase3a.draft.sql","bytes":33426,"sha256":"4889f0dbc88629237c343bab0a1a65b8fd3960eec735beef2eb7115298cd06dc","gitBlob":"4889010161351e490ce9cc0eb09246d764c15041"},
+    {"ledgerName":"011_commercial_admin_schema.sql","path":"docs/commercial-admin-billing-schema.phase3a.draft.sql","bytes":33937,"sha256":"982659a64d59d02c79dacc502199a78bcf620f5e46f5b9d6bfcecf4406a6d0d1","gitBlob":"41e22c68b794608b6eae73643e3963336fdddec3"},
     {"ledgerName":"012_commercial_admin_staff_read_acl.sql","path":"docs/commercial-admin-staff-readonly-acl.phase3b.draft.sql","bytes":2243,"sha256":"6350b0d925176e88e2483d9a09418898b4507f390fe772319b0830c20a912ecb","gitBlob":"7a53349eeeb25c7c733bb271b8f1a10951c78546"},
-    {"ledgerName":"013_commercial_admin_write_acl.sql","path":"docs/commercial-admin-write-acl.phase3c.draft.sql","bytes":3265,"sha256":"f25bb8f9bae12787aa81608f1f8a5df0bfabd5b711b0926e0ccf147664bc95ca","gitBlob":"4610de8e92f857c9dae17cf7d7b4aacdce9d3b11"}
+    {"ledgerName":"013_commercial_admin_write_acl.sql","path":"docs/commercial-admin-write-acl.phase3c.draft.sql","bytes":3362,"sha256":"42e9708bbe3a026c2c0c7a6b32f8ae3b61e052210a541f6b977b54780f92edc8","gitBlob":"12f7da620478485c72808a892a6abfc900f21190"}
   ],
   "sharedRunnerPolicy": "DENY: these entries are outside migrations/ and require the dedicated commercial bundle/apply gate",
   "pricing": "Issue #13 formulas unchanged; no revenue-return rule or seed"
