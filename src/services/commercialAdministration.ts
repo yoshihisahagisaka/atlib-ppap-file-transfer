@@ -240,7 +240,7 @@ export class CommercialAdministrationService {
       const old=await client.query(`SELECT * FROM commercial_admin_operations WHERE operation_id=$1`,[command.operationId]);
       if(old.rows[0]){const previous=old.rows[0];requireValue(previous.organization_id===command.organizationId&&previous.kind==='contract_monthly_apply'&&previous.canonical_sha256===command.canonicalSha256&&previous.actor_issuer===identity.issuer&&previous.actor_subject===identity.subject,'IDEMPOTENCY_CONFLICT');return 'ALREADY_COMMITTED';}
       const already=await client.query(`SELECT commercial_monthly_apply_exists($1,$2) AS value`,[command.organizationId,command.effectiveDate]);
-      requireValue(already.rows[0]?.value===false,'MONTH_ALREADY_APPLIED');
+      requireValue(already.rows[0]?.value===false,'MONTH_ALREADY_APPLIED_CONFLICT');
       const result=await client.query(`SELECT c.*,s.source_order_id,s.source_revision,s.technical_policy,s.full_month_capacity_bytes FROM commercial_contract_revisions c LEFT JOIN commercial_entitlement_snapshots s ON s.organization_id=c.organization_id AND s.contract_revision=c.revision WHERE c.organization_id=$1 AND c.effective_from<=$2 AND NOT EXISTS(SELECT 1 FROM commercial_contract_schedule_cancellations x WHERE x.organization_id=c.organization_id AND x.contract_revision=c.revision) ORDER BY c.effective_from DESC,c.revision DESC LIMIT 1`,[command.organizationId,command.effectiveDate]);
       const row=result.rows[0] as (Record<string,unknown>&{technical_policy:Allowance['plan']})|undefined;
       if(!row || result.rows.length!==1) throw new Error('ACTIVE_CONTRACT_NOT_FOUND');
