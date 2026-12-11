@@ -1,23 +1,6 @@
-import { Router, type RequestHandler } from 'express';
-import { z } from 'zod';
-import { verifyIapGoogleAssertion, type VerifiedIapGoogleIdentity } from '../lib/iapGoogleIdentity';
-import { COMMERCIAL_PRICE_VERSION_IDS } from '../domain/commercialPricing';
-import { CommercialStaffRepository, CommercialStaffManagementService, type StaffPermission } from '../services/commercialStaffManagement';
-import { asyncRoute } from '../lib/asyncRoute';
-
-type AssertionVerifier=(assertion:string,audience:string)=>Promise<VerifiedIapGoogleIdentity & {email?:string}>;
-export function staffAuthorization(repo:CommercialStaffRepository,audience:string,required:StaffPermission,
-  verify:AssertionVerifier=verifyIapGoogleAssertion):RequestHandler{
-  if(!audience.startsWith('/projects/'))throw new Error('STAFF_IAP_AUDIENCE_REQUIRED');
-  return async(req,res,next)=>{try{
-    const assertion=req.get('x-goog-iap-jwt-assertion');if(!assertion)throw new Error('STAFF_ACCESS_DENIED');
-    const identity=await verify(assertion,audience);await repo.authorize(identity,required);next();
-  }catch{res.status(403).json({error:'STAFF_ACCESS_DENIED'});}};
-}
-const page=z.object({offset:z.coerce.number().int().min(0).default(0),limit:z.coerce.number().int().min(1).max(100).default(50)}).strict();
-const preview=z.object({organizationId:z.string().uuid(),priceVersionId:z.enum([COMMERCIAL_PRICE_VERSION_IDS.general,COMMERCIAL_PRICE_VERSION_IDS.unSpecial]),contractedSenderSeats:z.number().int().positive()}).strict();
-export function createCommercialStaffRouter(repo:CommercialStaffRepository,service:CommercialStaffManagementService,audience:string,expectedOrigin:string,
-  verify?:AssertionVerifier){const router=Router();
-  router.get('/organizations',staffAuthorization(repo,audience,'organizations:read',verify),asyncRoute(async(req,res)=>{const q=page.safeParse(req.query);if(!q.success){res.status(400).json({error:'INVALID_PAGE'});return;}res.setHeader('Cache-Control','no-store');res.json(await service.organizations(q.data.offset,q.data.limit));}));
-  router.post('/billing/preview',staffAuthorization(repo,audience,'billing:preview',verify),asyncRoute(async(req,res)=>{if(req.get('origin')!==expectedOrigin||(req.get('sec-fetch-site')!==undefined&&req.get('sec-fetch-site')!=='same-origin')){res.status(403).json({error:'STAFF_ORIGIN_DENIED'});return;}const body=preview.safeParse(req.body);if(!body.success){res.status(400).json({error:'INVALID_PREVIEW'});return;}res.setHeader('Cache-Control','no-store');res.json(await service.preview(body.data.organizationId,body.data.priceVersionId,body.data.contractedSenderSeats));}));
-  return router;}
+import {Router,type RequestHandler} from 'express';import {z} from 'zod';import {verifyIapGoogleAssertion,type VerifiedIapGoogleIdentity} from '../lib/iapGoogleIdentity';import {COMMERCIAL_PRICE_VERSION_IDS} from '../domain/commercialPricing';import {CommercialStaffManagementService} from '../services/commercialStaffManagement';import {asyncRoute} from '../lib/asyncRoute';
+type AssertionVerifier=(assertion:string,audience:string)=>Promise<VerifiedIapGoogleIdentity&{email?:string}>;
+export function staffAuthentication(audience:string,verify:AssertionVerifier=verifyIapGoogleAssertion):RequestHandler{if(!audience.startsWith('/projects/'))throw Error('STAFF_IAP_AUDIENCE_REQUIRED');return async(req,res,next)=>{try{const assertion=req.get('x-goog-iap-jwt-assertion');if(!assertion)throw Error();req.staffIdentity=await verify(assertion,audience);next();}catch{res.status(403).json({error:'STAFF_ACCESS_DENIED'});}};}
+const page=z.object({offset:z.coerce.number().int().min(0).default(0),limit:z.coerce.number().int().min(1).max(100).default(50)}).strict();const preview=z.object({organizationId:z.string().uuid(),priceVersionId:z.enum([COMMERCIAL_PRICE_VERSION_IDS.general,COMMERCIAL_PRICE_VERSION_IDS.unSpecial]),contractedSenderSeats:z.number().int().positive()}).strict();
+function jstDate(now=new Date()):string{return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);}
+export function createCommercialStaffRouter(service:CommercialStaffManagementService,audience:string,expectedOrigin:string,verify?:AssertionVerifier){const router=Router();router.use(staffAuthentication(audience,verify));router.get('/organizations',asyncRoute(async(req,res)=>{const q=page.safeParse(req.query);if(!q.success){res.status(400).json({error:'INVALID_PAGE'});return;}res.setHeader('Cache-Control','no-store');res.json(await service.organizations(req.staffIdentity!,q.data.offset,q.data.limit,jstDate(),Date.now()));}));router.get('/organizations/:organizationId',asyncRoute(async(req,res)=>{const id=z.string().uuid().safeParse(req.params.organizationId);if(!id.success){res.status(400).json({error:'INVALID_ORGANIZATION'});return;}res.setHeader('Cache-Control','no-store');const value=await service.organizations(req.staffIdentity!,0,1,jstDate(),Date.now(),id.data);if(value.organizations.length!==1){res.status(404).json({error:'NOT_FOUND'});return;}res.json(value.organizations[0]);}));router.post('/billing/preview',asyncRoute(async(req,res)=>{if(req.get('origin')!==expectedOrigin||(req.get('sec-fetch-site')!==undefined&&req.get('sec-fetch-site')!=='same-origin')){res.status(403).json({error:'STAFF_ORIGIN_DENIED'});return;}const body=preview.safeParse(req.body);if(!body.success){res.status(400).json({error:'INVALID_PREVIEW'});return;}res.setHeader('Cache-Control','no-store');res.json(await service.preview(req.staffIdentity!,body.data.organizationId,body.data.priceVersionId,body.data.contractedSenderSeats,jstDate()));}));return router;}

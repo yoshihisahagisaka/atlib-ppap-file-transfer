@@ -28,7 +28,7 @@ test('customer admin users endpoint is tenant-scoped, paged, no-store and expose
 
 test('SQL reauthorization rejects an admin whose membership was revoked after session resolution',async()=>{
   let calls=0;const pool={connect:async()=>({query:async()=>{calls++;return calls===1?{rows:[]}:{rows:[{allowed:false}]};},release(){}})};
-  await assert.rejects(new CommercialManagementService(pool).users(principal('admin'),0,50),/ADMIN_MEMBERSHIP_REVOKED/);
+  await assert.rejects(new CommercialManagementService(pool).users(principal('admin'),0,50),error=>error?.constructor?.name==='AuthorizationDenied');
 });
 
 test('member, invalid paging and attempted organization selector fail without a query',async()=>{

@@ -1,6 +1,33 @@
-<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex,nofollow"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
-<title>Secure Send 運営管理候補</title><link rel="stylesheet" href="staff.css"></head>
-<body><main><h1>Secure Send 運営管理候補</h1><p>Read-only / 隔離候補。契約・請求の確定操作はありません。</p>
-<section><h2>企業一覧</h2><div class="table"><table><thead><tr><th>企業</th><th>状態</th><th>契約revision</th><th>送信者数</th><th>使用量</th></tr></thead><tbody id="organizations"></tbody></table></div><button id="next" type="button">次へ</button><p id="status"></p></section>
-</main><script defer src="staff.js"></script></body></html>
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Secure Send staff management candidate</title>
+  <link rel="stylesheet" href="staff.css">
+</head>
+<body>
+<main>
+  <h1>Secure Send staff management candidate</h1>
+  <p>Read-only candidate. Contract changes, billing finalization, and production use are not enabled.</p>
+  <section>
+    <h2>Organizations</h2>
+    <div class="table"><table><thead><tr><th>Organization</th><th>Status</th><th>Contract revision</th><th>Sender seats</th><th>Consumed bytes</th></tr></thead><tbody id="organizations"></tbody></table></div>
+    <button id="next" type="button">Next</button><p id="status" role="status"></p>
+  </section>
+  <section><h2>Organization details</h2><dl id="organization-detail"></dl></section>
+  <section>
+    <h2>Price preview</h2>
+    <form id="preview-form">
+      <label>Contracted sender seats <input id="preview-seats" type="number" min="1" max="50" required></label>
+      <label>Price rule <select id="preview-price"><option value="issue-13-general-v1">General</option><option value="issue-13-un-special-v1">UN special</option></select></label>
+      <button type="submit">Preview</button>
+    </form>
+    <p id="preview-result" role="status"></p>
+  </section>
+</main>
+<script defer src="staff.js"></script>
+</body>
+</html>

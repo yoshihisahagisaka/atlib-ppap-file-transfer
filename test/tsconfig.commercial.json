@@ -1,4 +1,24 @@
 {
   "compilerOptions": { "target": "ES2022", "module": "commonjs", "strict": true, "noUncheckedIndexedAccess": true, "noEmit": true, "types": [] },
-  "files": ["../src/domain/tenantAuthorization.ts", "../src/domain/commercialUsage.ts", "../src/domain/commercialPricing.ts", "../src/lib/iapGoogleIdentity.ts", "../src/services/commercialUsageStore.ts", "../src/services/commercialUsageService.ts", "../src/services/pgCommercialUsageStore.ts", "../src/services/commercialGcs.ts", "../src/services/commercialUsageNotifications.ts", "../src/services/commercialUsageJobs.ts", "../src/services/commercialManagement.ts", "../src/services/commercialStaffManagement.ts", "../src/routes/commercialStaffRoutes.ts", "../src/commercialStaff.ts"]
+  "files": [
+    "../src/types/express.d.ts",
+    "../src/domain/tenantAuthorization.ts",
+    "../src/domain/commercialUsage.ts",
+    "../src/domain/commercialPricing.ts",
+    "../src/lib/iapGoogleIdentity.ts",
+    "../src/services/commercialIdentity.ts",
+    "../src/services/commercialUsageStore.ts",
+    "../src/services/commercialUsageService.ts",
+    "../src/services/pgCommercialUsageStore.ts",
+    "../src/services/commercialGcs.ts",
+    "../src/services/commercialUsageNotifications.ts",
+    "../src/services/commercialUsageJobs.ts",
+    "../src/services/commercialManagement.ts",
+    "../src/services/commercialStaffManagement.ts",
+    "../src/services/commercialAdministration.ts",
+    "../src/services/commercialBilling.ts",
+    "../src/routes/commercialStaffRoutes.ts",
+    "../src/routes/commercialAdministrationRoutes.ts",
+    "../src/commercialStaff.ts"
+  ]
 }

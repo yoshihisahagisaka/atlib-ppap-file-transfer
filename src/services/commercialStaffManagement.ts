@@ -1,50 +1,16 @@
-import type { UsageSqlPool } from './pgCommercialUsageStore';
-import { previewCommercialMonthlyPrice, type CommercialPriceVersionId } from '../domain/commercialPricing';
-import type { VerifiedIapGoogleIdentity } from '../lib/iapGoogleIdentity';
-
-export type StaffPermission = 'organizations:read' | 'billing:preview';
-export interface CommercialStaffPrincipal { identity: VerifiedIapGoogleIdentity; permissions: ReadonlySet<StaffPermission>; }
-
-export class CommercialStaffRepository {
-  constructor(private readonly pool: UsageSqlPool) {}
-  async authorize(identity: VerifiedIapGoogleIdentity, required: StaffPermission): Promise<CommercialStaffPrincipal> {
-    const client=await this.pool.connect();
-    try {
-      const {rows}=await client.query(`SELECT p.permission FROM staff_principals s
-        JOIN staff_principal_permissions p ON p.issuer=s.issuer AND p.subject=s.subject
-        WHERE s.issuer=$1 AND s.subject=$2 AND s.status='active'`,[identity.issuer,identity.subject]);
-      const permissions=new Set(rows.map(r=>String(r.permission) as StaffPermission));
-      if(!permissions.has(required)) throw new Error('STAFF_ACCESS_DENIED');
-      return {identity,permissions};
-    } finally { client.release(); }
-  }
-}
-
-export class CommercialStaffManagementService {
-  constructor(private readonly pool: UsageSqlPool) {}
-  async organizations(offset:number,limit:number) {
-    if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>100)throw new Error('INVALID_PAGE');
-    const client=await this.pool.connect();try{
-      const {rows}=await client.query(`SELECT o.id,o.name,o.status,
-        c.revision,c.effective_from,c.event_type,c.contracted_sender_seats,c.price_version_id,
-        u.period_id,u.consumed_bytes,u.reserved_bytes,u.extra_bytes
-        FROM organizations o
-        LEFT JOIN LATERAL (SELECT revision,effective_from,event_type,contracted_sender_seats,price_version_id
-          FROM commercial_contract_revisions WHERE organization_id=o.id ORDER BY effective_from DESC,revision DESC LIMIT 1) c ON true
-        LEFT JOIN LATERAL (SELECT period_id,consumed_bytes,reserved_bytes,extra_bytes FROM send_usage_periods
-          WHERE organization_id=o.id ORDER BY period_id DESC LIMIT 1) u ON true
-        ORDER BY o.created_at,o.id LIMIT $1 OFFSET $2`,[limit+1,offset]);
-      return {organizations:rows.slice(0,limit),nextOffset:rows.length>limit?offset+limit:null};
-    }finally{client.release();}
-  }
-  async preview(organizationId:string,priceVersionId:CommercialPriceVersionId,contractedSenderSeats:number){
-    const client=await this.pool.connect();try{
-      const {rows}=await client.query(`SELECT EXISTS(SELECT 1 FROM commercial_price_eligibility_events e
-        WHERE e.organization_id=$1 AND e.channel='un_special' AND e.effective_from<=CURRENT_DATE) AS has_record,
-        (SELECT e.state='approved' FROM commercial_price_eligibility_events e
-          WHERE e.organization_id=$1 AND e.channel='un_special' AND e.effective_from<=CURRENT_DATE ORDER BY e.revision DESC LIMIT 1) AS approved`,[organizationId]);
-      return previewCommercialMonthlyPrice(priceVersionId,contractedSenderSeats,
-        {unSpecialEligibilityApproved:rows[0]?.has_record===true&&rows[0]?.approved===true});
-    }finally{client.release();}
-  }
+import type {UsageSqlPool,UsageSqlClient} from './pgCommercialUsageStore';
+import {previewCommercialMonthlyPrice,COMMERCIAL_PRICE_RULES,type CommercialPriceVersionId} from '../domain/commercialPricing';
+import type {VerifiedIapGoogleIdentity} from '../lib/iapGoogleIdentity';
+export type StaffPermission='organizations:read'|'billing:preview'|'organizations:write'|'contracts:write'|'billing:finalize';
+async function authorize(client:UsageSqlClient,identity:VerifiedIapGoogleIdentity,required:StaffPermission):Promise<void>{const {rows}=await client.query(`SELECT 1 FROM staff_principals s JOIN staff_principal_permissions p ON p.issuer=s.issuer AND p.subject=s.subject WHERE s.issuer=$1 AND s.subject=$2 AND s.status='active' AND p.permission=$3`,[identity.issuer,identity.subject,required]);if(rows.length!==1)throw Error('STAFF_ACCESS_DENIED');}
+async function readTransaction<T>(pool:UsageSqlPool,work:(client:UsageSqlClient)=>Promise<T>):Promise<T>{const client=await pool.connect();try{await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await client.query("SET LOCAL statement_timeout='15s'");const result=await work(client);await client.query('COMMIT');return result;}catch(error){try{await client.query('ROLLBACK');}catch{}throw error;}finally{client.release();}}
+export class CommercialStaffRepository{constructor(private readonly pool:UsageSqlPool){}async authorize(identity:VerifiedIapGoogleIdentity,required:StaffPermission):Promise<void>{return readTransaction(this.pool,c=>authorize(c,identity,required));}}
+export class CommercialStaffManagementService{
+ constructor(private readonly pool:UsageSqlPool){}
+ async organizations(identity:VerifiedIapGoogleIdentity,offset:number,limit:number,jstDate:string,nowMs:number,organizationId?:string){if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('INVALID_PAGE');return readTransaction(this.pool,async client=>{await authorize(client,identity,'organizations:read');const {rows}=await client.query(`SELECT o.id,o.name,o.status,c.revision,c.effective_from,c.event_type,c.contracted_sender_seats,c.price_version_id,future.revision AS future_revision,future.effective_from AS future_effective_from,u.period_id,u.consumed_bytes,u.reserved_bytes,u.extra_bytes FROM organizations o
+ LEFT JOIN LATERAL(SELECT revision,effective_from,event_type,contracted_sender_seats,price_version_id FROM commercial_contract_revisions cr WHERE cr.organization_id=o.id AND cr.effective_from<=$3::date AND NOT EXISTS(SELECT 1 FROM commercial_contract_schedule_cancellations x WHERE x.organization_id=cr.organization_id AND x.contract_revision=cr.revision) ORDER BY effective_from DESC,revision DESC LIMIT 1)c ON true
+ LEFT JOIN LATERAL(SELECT revision,effective_from FROM commercial_contract_revisions cr WHERE cr.organization_id=o.id AND cr.effective_from>$3::date AND NOT EXISTS(SELECT 1 FROM commercial_contract_schedule_cancellations x WHERE x.organization_id=cr.organization_id AND x.contract_revision=cr.revision) ORDER BY effective_from,revision LIMIT 1)future ON true
+ LEFT JOIN LATERAL(SELECT period_id,consumed_bytes,reserved_bytes,extra_bytes FROM send_usage_periods WHERE organization_id=o.id AND (allowance->>'startsAt')::bigint<=$4 AND (allowance->>'endsAt')::bigint>$4 LIMIT 1)u ON true
+ WHERE($5::uuid IS NULL OR o.id=$5::uuid) ORDER BY o.created_at,o.id LIMIT $1 OFFSET $2`,[limit+1,offset,jstDate,nowMs,organizationId??null]);return{organizations:rows.slice(0,limit),nextOffset:rows.length>limit?offset+limit:null};});}
+ async preview(identity:VerifiedIapGoogleIdentity,organizationId:string,priceVersionId:CommercialPriceVersionId,contractedSenderSeats:number,jstDate:string){return readTransaction(this.pool,async client=>{await authorize(client,identity,'billing:preview');const {rows}=await client.query(`SELECT EXISTS(SELECT 1 FROM organizations WHERE id=$1 AND status='active') AS organization_exists,p.rules,EXISTS(SELECT 1 FROM commercial_price_eligibility_events e WHERE e.organization_id=$1 AND e.channel='un_special' AND e.effective_from<=$3::date) AS has_record,(SELECT e.state='approved' FROM commercial_price_eligibility_events e WHERE e.organization_id=$1 AND e.channel='un_special' AND e.effective_from<=$3::date ORDER BY e.revision DESC LIMIT 1)AS approved FROM commercial_price_versions p WHERE p.price_version_id=$2 AND p.effective_from<=$3::date`,[organizationId,priceVersionId,jstDate]);const row=rows[0];if(!row||row.organization_exists!==true)throw Error('PREVIEW_NOT_APPROVED');if(JSON.stringify(row.rules)!==JSON.stringify(COMMERCIAL_PRICE_RULES[priceVersionId]))throw Error('PRICE_RULE_MISMATCH');return previewCommercialMonthlyPrice(priceVersionId,contractedSenderSeats,{unSpecialEligibilityApproved:row.has_record===true&&row.approved===true});});}
 }

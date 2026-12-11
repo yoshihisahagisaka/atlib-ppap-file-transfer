@@ -1,6 +1,7 @@
 import type { UsageSqlPool } from './pgCommercialUsageStore';
 import type { SendPrincipal } from './commercialIdentity';
 import { assertCustomerAdmin } from '../domain/tenantAuthorization';
+import { AuthorizationDenied } from '../domain/tenantAuthorization';
 
 export interface CommercialManagementUser {
   userId: string;
@@ -41,7 +42,7 @@ export class CommercialManagementService {
           SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id JOIN organizations o ON o.id=m.organization_id
           WHERE m.organization_id=$1 AND m.user_id=$2 AND m.role='admin' AND m.status='active'
             AND u.status='active' AND o.status='active') AS allowed`,[principal.organization.id,principal.user.id]);
-        if (authorization[0]?.allowed !== true) throw new Error('ADMIN_MEMBERSHIP_REVOKED');
+        if (authorization[0]?.allowed !== true) throw new AuthorizationDenied();
       }
     } finally { client.release(); }
     const page = rows.slice(0, limit).map((row: Record<string, unknown>) => ({

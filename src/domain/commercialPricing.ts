@@ -4,6 +4,10 @@ export const COMMERCIAL_PRICE_VERSION_IDS = {
 } as const;
 
 export type CommercialPriceVersionId = typeof COMMERCIAL_PRICE_VERSION_IDS[keyof typeof COMMERCIAL_PRICE_VERSION_IDS];
+export const COMMERCIAL_PRICE_RULES = {
+  [COMMERCIAL_PRICE_VERSION_IDS.general]: { lowerTierMax:10, lowerBaseYen:1500, upperBaseYen:3000, perSenderYen:300, quoteFrom:51 },
+  [COMMERCIAL_PRICE_VERSION_IDS.unSpecial]: { lowerTierMax:10, lowerBaseYen:1200, upperBaseYen:2500, perSenderYen:200, quoteFrom:51 },
+} as const;
 
 export type CommercialPricePreview =
   | { status: 'CALCULATED'; priceVersionId: CommercialPriceVersionId; contractedSenderSeats: number;
@@ -39,10 +43,8 @@ export function previewCommercialMonthlyPrice(
   if (contractedSenderSeats > 50) {
     return { status: 'QUOTE_REQUIRED', priceVersionId, contractedSenderSeats };
   }
-  const lowerTier = contractedSenderSeats <= 10;
-  const [baseYen, perSenderYen] = priceVersionId === COMMERCIAL_PRICE_VERSION_IDS.general
-    ? [lowerTier ? 1_500 : 3_000, 300]
-    : [lowerTier ? 1_200 : 2_500, 200];
+  const rules=COMMERCIAL_PRICE_RULES[priceVersionId],lowerTier=contractedSenderSeats<=rules.lowerTierMax;
+  const baseYen=lowerTier?rules.lowerBaseYen:rules.upperBaseYen,perSenderYen=rules.perSenderYen;
   const monthlySubtotalYen = baseYen + perSenderYen * contractedSenderSeats;
   const fullMonthCapacityBytes = FIVE_GB_BYTES * contractedSenderSeats;
   if (!Number.isSafeInteger(monthlySubtotalYen) || !Number.isSafeInteger(fullMonthCapacityBytes)) {
