@@ -54,7 +54,7 @@ set +e
 printf "BEGIN;CREATE TABLE phase4a_rollback_probe(id int);INSERT INTO schema_migrations(filename)VALUES('999_failure_probe.sql');SELECT 1/0;COMMIT;"|sudo -n docker exec -i "$postgres" psql -X -q -v ON_ERROR_STOP=1 -U send_migrator -d secure_send_staging >/dev/null 2>&1
 failure_rc=$?;set -e
 [[ "$failure_rc" != 0 ]]||stop FAILURE_PROBE_DID_NOT_FAIL
-[[ "$(sudo -n docker exec "$postgres" psql -X -Atq -U send_migrator -d secure_send_staging -c "SELECT (to_regclass('public.phase4a_rollback_probe') IS NULL)::int||(SELECT count(*) FROM schema_migrations WHERE filename='999_failure_probe.sql')")" == 10 ]]||stop FAILURE_ROLLBACK_FAILED
+[[ "$(sudo -n docker exec "$postgres" psql -X -Atq -U send_migrator -d secure_send_staging -c "SELECT (to_regclass('public.phase4a_rollback_probe') IS NULL)::int::text||':'||(SELECT count(*) FROM schema_migrations WHERE filename='999_failure_probe.sql')::text")" == '1:0' ]]||stop FAILURE_ROLLBACK_FAILED
 
 # Logical restore into an independent database inside the disposable PG17 container.
 sudo -n docker exec "$postgres" pg_dump -Fc -U send_migrator -d secure_send_staging -f /tmp/phase4a.dump
