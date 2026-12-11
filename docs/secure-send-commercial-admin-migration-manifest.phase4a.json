@@ -4,7 +4,7 @@
   "sourceHead": "069506bdf79500c35d0fd847f947d2b6f0e77aa2",
   "target": { "database": "secure_send_staging", "owner": "send_migrator", "postgresMajor": 17 },
   "requiredExistingLedger": ["001_init.sql","002_transfer_groups.sql","003_sender_name.sql","004_group_download.sql","006_recipient_cc.sql","007_tenant_foundation.sql","008_commercial_transfer_connection.sql","009_commercial_usage.sql","010_validation_runtime_acl.sql"],
-  "roleBootstrap": {"path":"docs/commercial-admin-role-bootstrap.phase4a.sql","bytes":1664,"sha256":"cff2cdb5ace56eefc3cd527c920780f9f52631b25022d2313f810f3736b3cb39","gitBlob":"46d2bf51a58ca1c2d5842f38887b3f471c56ea01"},
+  "roleBootstrap": {"path":"docs/commercial-admin-role-bootstrap.phase4a.sql","bytes":1686,"sha256":"7f7b61bd52b76be7bf0430f344af32f8499efa25b481ac4f43088247bb993dff","gitBlob":"57e32928840139f9c6edd23520acd7728d68d9f2"},
   "entries": [
     {"ledgerName":"011_commercial_admin_schema.sql","path":"docs/commercial-admin-billing-schema.phase3a.draft.sql","bytes":33426,"sha256":"4889f0dbc88629237c343bab0a1a65b8fd3960eec735beef2eb7115298cd06dc","gitBlob":"4889010161351e490ce9cc0eb09246d764c15041"},
     {"ledgerName":"012_commercial_admin_staff_read_acl.sql","path":"docs/commercial-admin-staff-readonly-acl.phase3b.draft.sql","bytes":2243,"sha256":"6350b0d925176e88e2483d9a09418898b4507f390fe772319b0830c20a912ecb","gitBlob":"7a53349eeeb25c7c733bb271b8f1a10951c78546"},

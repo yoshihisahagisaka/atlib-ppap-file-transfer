@@ -18,8 +18,8 @@ BEGIN
     WHERE member.rolname IN('commercial_staff_readonly','commercial_staff_writer','commercial_customer_admin_writer')) THEN
     RAISE EXCEPTION 'commercial administration roles must not inherit another role' USING ERRCODE='42501';
   END IF;
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO commercial_staff_readonly,commercial_staff_writer,commercial_customer_admin_writer',current_database());
 END $$;
-GRANT CONNECT ON DATABASE secure_send_staging TO commercial_staff_readonly,commercial_staff_writer,commercial_customer_admin_writer;
 ALTER ROLE commercial_staff_readonly SET default_transaction_read_only=on;
 ALTER ROLE commercial_staff_readonly SET statement_timeout='10s';
 ALTER ROLE commercial_staff_writer SET statement_timeout='15s';
