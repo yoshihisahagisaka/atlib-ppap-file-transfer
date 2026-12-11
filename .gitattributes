@@ -1,2 +1,6 @@
 scripts/validation/secure-send-vm-commercial-admin-phase3c-test.sh text eol=lf
 scripts/validation/secure-send-vm-commercial-admin-phase4a-test.sh text eol=lf
+docs/commercial-admin-role-bootstrap.phase4a.sql text eol=lf
+docs/commercial-admin-billing-schema.phase3a.draft.sql text eol=lf
+docs/commercial-admin-staff-readonly-acl.phase3b.draft.sql text eol=lf
+docs/commercial-admin-write-acl.phase3c.draft.sql text eol=lf
