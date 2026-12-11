@@ -14,6 +14,14 @@ CREATE TABLE staff_principal_permissions (
   FOREIGN KEY (issuer,subject) REFERENCES staff_principals(issuer,subject)
 );
 
+CREATE TABLE commercial_identity_approval_evidence (
+  approval_reference TEXT PRIMARY KEY CHECK(length(btrim(approval_reference))>0),
+  user_id UUID NOT NULL, issuer TEXT NOT NULL CHECK(issuer='https://accounts.google.com'),
+  subject TEXT NOT NULL, email TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN('approved','revoked')),
+  approved_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(issuer,subject), UNIQUE(user_id)
+);
+
 CREATE TABLE commercial_price_versions (
   price_version_id TEXT PRIMARY KEY,
   channel TEXT NOT NULL CHECK (channel IN ('general','un_special')),
@@ -40,7 +48,7 @@ CREATE TABLE commercial_contract_revisions (
   event_type TEXT NOT NULL CHECK(event_type IN ('activated','changed','ended')),
   contracted_sender_seats INTEGER, price_version_id TEXT REFERENCES commercial_price_versions(price_version_id),
   eligibility_revision INTEGER, technical_plan_id TEXT, technical_plan_version TEXT, monthly_subtotal_yen BIGINT,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), CHECK(effective_from=date_trunc('month',effective_from)::date),
   PRIMARY KEY (organization_id,revision), UNIQUE (organization_id,effective_from), UNIQUE (organization_id,approval_reference),
   FOREIGN KEY (technical_plan_id,technical_plan_version) REFERENCES plan_versions(plan_id,version),
   CHECK (((event_type='ended' AND contracted_sender_seats IS NULL AND price_version_id IS NULL
@@ -137,6 +145,7 @@ CREATE FUNCTION commercial_history_append_only() RETURNS TRIGGER LANGUAGE plpgsq
 BEGIN RAISE EXCEPTION 'Commercial history is append-only' USING ERRCODE='55000'; END;
 $$;
 CREATE TRIGGER commercial_price_versions_append_only BEFORE UPDATE OR DELETE ON commercial_price_versions FOR EACH ROW EXECUTE FUNCTION commercial_history_append_only();
+CREATE TRIGGER commercial_identity_evidence_append_only BEFORE UPDATE OR DELETE ON commercial_identity_approval_evidence FOR EACH ROW EXECUTE FUNCTION commercial_history_append_only();
 CREATE TRIGGER commercial_price_eligibility_append_only BEFORE UPDATE OR DELETE ON commercial_price_eligibility_events FOR EACH ROW EXECUTE FUNCTION commercial_history_append_only();
 CREATE TRIGGER commercial_contract_cancellations_append_only BEFORE UPDATE OR DELETE ON commercial_contract_schedule_cancellations FOR EACH ROW EXECUTE FUNCTION commercial_history_append_only();
 CREATE TRIGGER commercial_contract_revisions_append_only BEFORE UPDATE OR DELETE ON commercial_contract_revisions FOR EACH ROW EXECUTE FUNCTION commercial_history_append_only();
@@ -150,11 +159,11 @@ CREATE TRIGGER commercial_entitlement_snapshots_no_truncate BEFORE TRUNCATE ON c
 CREATE TRIGGER commercial_billing_statements_no_truncate BEFORE TRUNCATE ON commercial_billing_statements FOR EACH STATEMENT EXECUTE FUNCTION commercial_history_append_only();
 CREATE TRIGGER commercial_billing_lines_no_truncate BEFORE TRUNCATE ON commercial_billing_statement_lines FOR EACH STATEMENT EXECUTE FUNCTION commercial_history_append_only();
 
-CREATE FUNCTION commercial_monotonic_event_guard() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+CREATE FUNCTION commercial_monotonic_event_guard() RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
 DECLARE last_date DATE; last_revision INTEGER; price commercial_price_versions%ROWTYPE;
   eligibility commercial_price_eligibility_events%ROWTYPE; plan_limit INTEGER; expected_amount BIGINT;
 BEGIN
-  IF NEW.effective_from < (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Tokyo')::date THEN
+  IF NEW.effective_from < date_trunc('month',(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Tokyo'))::date THEN
     RAISE EXCEPTION 'retroactive commercial event is prohibited' USING ERRCODE='23514';
   END IF;
   IF TG_TABLE_NAME='commercial_price_versions' THEN
@@ -173,7 +182,7 @@ BEGIN
       SELECT * INTO price FROM commercial_price_versions WHERE price_version_id=NEW.price_version_id FOR SHARE;
       SELECT sender_limit INTO plan_limit FROM plan_versions WHERE plan_id=NEW.technical_plan_id AND version=NEW.technical_plan_version FOR SHARE;
       IF NOT FOUND OR price.price_version_id IS NULL OR price.effective_from>NEW.effective_from
-         OR NEW.contracted_sender_seats>plan_limit OR NEW.contracted_sender_seats>50 THEN
+         OR NEW.contracted_sender_seats IS DISTINCT FROM plan_limit OR NEW.contracted_sender_seats>50 THEN
         RAISE EXCEPTION 'contract price or technical plan is not applicable' USING ERRCODE='23514';
       END IF;
       IF price.price_version_id='issue-13-general-v1' AND price.channel='general' THEN
@@ -200,7 +209,7 @@ CREATE TRIGGER commercial_price_versions_monotonic BEFORE INSERT ON commercial_p
 CREATE TRIGGER commercial_price_eligibility_monotonic BEFORE INSERT ON commercial_price_eligibility_events FOR EACH ROW EXECUTE FUNCTION commercial_monotonic_event_guard();
 CREATE TRIGGER commercial_contract_revisions_monotonic BEFORE INSERT ON commercial_contract_revisions FOR EACH ROW EXECUTE FUNCTION commercial_monotonic_event_guard();
 
-CREATE FUNCTION commercial_contract_cancellation_guard() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+CREATE FUNCTION commercial_contract_cancellation_guard() RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
 DECLARE target commercial_contract_revisions%ROWTYPE;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('commercial-contract:'||NEW.organization_id::text,0));
@@ -216,7 +225,7 @@ END;
 $$;
 CREATE TRIGGER commercial_contract_schedule_cancel_validate BEFORE INSERT ON commercial_contract_schedule_cancellations FOR EACH ROW EXECUTE FUNCTION commercial_contract_cancellation_guard();
 
-CREATE FUNCTION commercial_entitlement_snapshot_guard() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+CREATE FUNCTION commercial_entitlement_snapshot_guard() RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
 DECLARE c commercial_contract_revisions%ROWTYPE; p commercial_price_versions%ROWTYPE; eligibility commercial_price_eligibility_events%ROWTYPE;
 BEGIN
   SELECT * INTO c FROM commercial_contract_revisions WHERE organization_id=NEW.organization_id AND revision=NEW.contract_revision FOR SHARE;
@@ -243,7 +252,7 @@ END;
 $$;
 CREATE TRIGGER commercial_entitlement_snapshot_validate BEFORE INSERT ON commercial_entitlement_snapshots FOR EACH ROW EXECUTE FUNCTION commercial_entitlement_snapshot_guard();
 
-CREATE FUNCTION commercial_billing_line_guard() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+CREATE FUNCTION commercial_billing_line_guard() RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
 DECLARE parent_state TEXT;
 BEGIN
   SELECT state INTO parent_state FROM commercial_billing_statements WHERE organization_id=NEW.organization_id
@@ -254,7 +263,7 @@ END;
 $$;
 CREATE TRIGGER commercial_billing_lines_preview_only BEFORE INSERT ON commercial_billing_statement_lines FOR EACH ROW EXECUTE FUNCTION commercial_billing_line_guard();
 
-CREATE FUNCTION commercial_billing_statement_insert_guard() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+CREATE FUNCTION commercial_billing_statement_insert_guard() RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
 BEGIN
   IF NEW.state<>'preview' OR NEW.finalized_at IS NOT NULL OR NEW.approval_reference IS NOT NULL THEN
     RAISE EXCEPTION 'statement must be created as preview' USING ERRCODE='23514';
@@ -264,7 +273,7 @@ END;
 $$;
 CREATE TRIGGER commercial_billing_statements_preview_insert BEFORE INSERT ON commercial_billing_statements FOR EACH ROW EXECUTE FUNCTION commercial_billing_statement_insert_guard();
 
-CREATE FUNCTION commercial_statement_state_guard() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+CREATE FUNCTION commercial_statement_state_guard() RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
 DECLARE line_count BIGINT; line_total BIGINT; prior_state TEXT; current_version INTEGER;
 BEGIN
   IF TG_OP='DELETE' OR OLD.state<>'preview' OR NEW.organization_id<>OLD.organization_id
@@ -299,6 +308,36 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER commercial_billing_statements_state_guard BEFORE UPDATE OR DELETE ON commercial_billing_statements FOR EACH ROW EXECUTE FUNCTION commercial_statement_state_guard();
+
+CREATE FUNCTION commercial_staff_is_authorized(p_issuer TEXT,p_subject TEXT,p_permission TEXT) RETURNS BOOLEAN
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+  SELECT EXISTS(SELECT 1 FROM public.staff_principals s JOIN public.staff_principal_permissions p
+    ON p.issuer=s.issuer AND p.subject=s.subject WHERE s.issuer=p_issuer AND s.subject=p_subject
+    AND s.status='active' AND p.permission=p_permission)
+$$;
+CREATE FUNCTION commercial_staff_authorized_for_write(p_issuer TEXT,p_subject TEXT,p_permission TEXT) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE allowed BOOLEAN;
+BEGIN
+  PERFORM 1 FROM public.staff_principals s JOIN public.staff_principal_permissions p
+    ON p.issuer=s.issuer AND p.subject=s.subject WHERE s.issuer=p_issuer AND s.subject=p_subject
+    AND s.status='active' AND p.permission=p_permission FOR SHARE OF s,p;
+  allowed:=FOUND; RETURN allowed;
+END;
+$$;
+CREATE FUNCTION commercial_customer_admin_authorized_for_write(p_organization_id UUID,p_user_id UUID) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE allowed BOOLEAN;
+BEGIN
+  PERFORM 1 FROM public.organizations o JOIN public.memberships m ON m.organization_id=o.id
+    JOIN public.users u ON u.id=m.user_id WHERE o.id=p_organization_id AND m.user_id=p_user_id
+    AND o.status='active' AND m.role='admin' AND m.status='active' AND u.status='active' FOR UPDATE OF o,m,u;
+  allowed:=FOUND; RETURN allowed;
+END;
+$$;
+REVOKE ALL ON FUNCTION commercial_staff_is_authorized(TEXT,TEXT,TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION commercial_staff_authorized_for_write(TEXT,TEXT,TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION commercial_customer_admin_authorized_for_write(UUID,UUID) FROM PUBLIC;
 
 -- Selection rule: latest effective_from <= target date; an 'ended' event means no active contract.
 -- Retroactive inserts and in-place period closure are prohibited. Future cancellation requires a new event.

@@ -32,3 +32,13 @@ The staff candidate renders organization lists, details, and server-calculated p
 ## Remaining gates
 
 Formal migration numbering and ledger changes, real database roles and secrets, staff registration operations, effective price dates, real contract approval references, accounting CSV transfer, operational tooling for uncertain commits, scheduling, deployment, traffic changes, and production enablement require separate approval. General publication remains NO-GO.
+
+## Residual-correction boundary
+
+- Entitlement snapshot hashes are generated with the same PostgreSQL `sha256(convert_to(jsonb::text,'UTF8'))` expression enforced by the candidate DDL. The operation hash remains a separate application-level canonical SHA-256 and is never substituted for the database snapshot hash.
+- Immediate provisioning accepts only the current JST month boundary. Future contract reservations, cancellations, ended-contract application, and monthly activation are append-only schema candidates but have no enabled HTTP write route or scheduler in this phase; a future event cannot be applied immediately as a plan assignment or allowance.
+- Initial administrator creation requires a pre-existing approved identity-evidence row matching approval reference, UUID, verified Google issuer and subject, and email. Evidence acquisition and insertion remain a separately approved operation.
+- Customer operation hashes are calculated by the server from organization, actor, action, target, and requested state. Authorization and organization locking occur before a prior global operation ID is examined.
+- Billing selection reads the latest non-cancelled event effective at the target JST month boundary, including an `ended` event. An ended month is not billed. Final CSV is read from the authorized current-version pointer, never from an unfinalized preview.
+- Separate read, staff-write, and customer-write pool composition is provided only by `createCommercialAdministrationCandidateApp`; no existing Upload or staff server imports or mounts it.
+- A real operational CLI for unknown commits, contract schedule/cancellation routes, ended-contract scheduling, customer invitation/identity proof, price/eligibility administration, write UI, and accounting handoff are intentionally not implemented and remain separate gates.

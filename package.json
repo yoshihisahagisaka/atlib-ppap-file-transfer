@@ -25,7 +25,8 @@
     "test:commercial:iap-identity": "npm run build && node --test test/iapGoogleIdentity.test.cjs",
     "test:commercial:identity-observation": "npm run build && node --test test/stagingIdentityObservation.test.cjs",
     "test:commercial:export": "npm run build && node --test test/historyExport.test.cjs",
-    "test:commercial:ui": "node --test test/commercialUi.test.cjs"
+    "test:commercial:ui": "node --test test/commercialUi.test.cjs",
+    "test:commercial:admin-postgres": "npm run build && node --test test/commercialAdministration.postgres.test.cjs"
   },
   "engines": {
     "node": ">=20"

@@ -19,6 +19,7 @@
     "../src/services/commercialBilling.ts",
     "../src/routes/commercialStaffRoutes.ts",
     "../src/routes/commercialAdministrationRoutes.ts",
-    "../src/commercialStaff.ts"
+    "../src/commercialStaff.ts",
+    "../src/commercialAdministrationCandidate.ts"
   ]
 }
