@@ -7,5 +7,5 @@ images: ['${_IMAGE_URI}:${_SOURCE_REVISION}']
 options:
   logging: CLOUD_LOGGING_ONLY
 substitutions:
-  _IMAGE_URI: asia-northeast1-docker.pkg.dev/$PROJECT_ID/secure-send/commercial-admin
+  _IMAGE_URI: asia-northeast1-docker.pkg.dev/$PROJECT_ID/secure-send-stg/secure-send-admin
   _SOURCE_REVISION: local-review-only

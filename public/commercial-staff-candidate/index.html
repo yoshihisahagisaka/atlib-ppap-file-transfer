@@ -5,23 +5,23 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
-  <title>Secure Send staff management candidate</title>
-  <link rel="stylesheet" href="staff.css">
+  <title>Secure Send 商用管理</title>
+  <link rel="stylesheet" href="/assets/staff.css">
 </head>
 <body>
 <main>
-  <h1>Secure Send staff management candidate</h1>
-  <p>Commercial administration candidate. IAP and database permissions are required.</p>
-  <section><h2>Management dashboard</h2><label>Month <input id="dashboard-month" type="month"></label><button id="dashboard-load" type="button">Load</button><div id="dashboard-cards" class="cards" aria-live="polite"></div><h3>Six month trend</h3><div class="table"><table><thead><tr><th>Month</th><th>Revenue</th><th>Cost</th><th>Profit</th><th>Status</th></tr></thead><tbody id="dashboard-trend"></tbody></table></div></section>
-  <section><h2>Monthly costs</h2><p>CSV preview and write require <code>costs:write</code>. Values remain unknown until an approved snapshot is committed.</p><textarea id="cost-csv" rows="6" maxlength="16384" placeholder="category,amountYen,note"></textarea><button id="cost-preview" type="button">Preview CSV</button><pre id="cost-preview-result"></pre></section>
+  <h1>Secure Send 商用管理</h1>
+  <p>権限のある運営担当者だけが利用できます。収益還元条件は未実装です。</p>
+  <section><h2>管理ダッシュボード</h2><label>対象月 <input id="dashboard-month" type="month"></label><button id="dashboard-load" type="button">表示</button><div id="dashboard-cards" class="cards" aria-live="polite"></div><h3>6か月推移</h3><div class="table"><table><thead><tr><th>月</th><th>売上</th><th>原価</th><th>利益</th><th>状態</th></tr></thead><tbody id="dashboard-trend"></tbody></table></div></section>
+  <section><h2>月次原価登録</h2><p>9分類をすべて入力します。CSV上限16KiB、確認後に登録します。</p><label>操作ID <input id="cost-operation" maxlength="160"></label><label>承認参照 <input id="cost-approval" maxlength="160"></label><label>期待version <input id="cost-version" type="number" min="0" value="0"></label><textarea id="cost-csv" rows="12" maxlength="16384" placeholder="category,sourceRef,status,coverage,amountYen,note"></textarea><button id="cost-preview" type="button">CSV確認</button><button id="cost-submit" type="button" disabled>登録</button><pre id="cost-preview-result" aria-live="polite"></pre></section>
   <section>
-    <h2>Organizations</h2>
-    <div class="table"><table><thead><tr><th>Organization</th><th>Status</th><th>Contract revision</th><th>Sender seats</th><th>Consumed bytes</th></tr></thead><tbody id="organizations"></tbody></table></div>
-    <button id="next" type="button">Next</button><p id="status" role="status"></p>
+    <h2>企業</h2>
+    <div class="table"><table><thead><tr><th>企業</th><th>状態</th><th>契約revision</th><th>送信者数</th><th>使用量</th></tr></thead><tbody id="organizations"></tbody></table></div>
+    <button id="next" type="button">次へ</button><p id="status" role="status"></p>
   </section>
-  <section><h2>Organization details</h2><dl id="organization-detail"></dl></section>
+  <section><h2>企業詳細</h2><dl id="organization-detail"></dl></section>
   <section>
-    <h2>Price preview</h2>
+    <h2>料金プレビュー</h2>
     <form id="preview-form">
       <label>Contracted sender seats <input id="preview-seats" type="number" min="1" max="50" required></label>
       <label>Price rule <select id="preview-price"><option value="issue-13-general-v1">General</option><option value="issue-13-un-special-v1">UN special</option></select></label>
@@ -29,7 +29,9 @@
     </form>
     <p id="preview-result" role="status"></p>
   </section>
+  <section><h2>月次契約適用</h2><form id="monthly-form"><label>企業UUID <input id="monthly-org" required></label><label>対象日 <input id="monthly-date" type="date" required></label><label>操作ID <input id="monthly-operation" required maxlength="160"></label><label>承認参照 <input id="monthly-approval" required maxlength="160"></label><label>Canonical SHA-256 <input id="monthly-hash" required pattern="[0-9a-f]{64}"></label><button type="submit">適用</button></form><p id="monthly-result" role="status"></p></section>
+  <section><h2>請求確定</h2><form id="billing-form"><label>企業UUID <input id="billing-org" required></label><label>対象月初日 <input id="billing-month" type="date" required></label><label>操作ID <input id="billing-operation" required maxlength="160"></label><label>承認参照 <input id="billing-approval" required maxlength="160"></label><button type="submit">確定</button></form><p id="billing-result" role="status"></p></section>
 </main>
-<script defer src="staff.js"></script>
+<script defer src="/assets/staff.js"></script>
 </body>
 </html>

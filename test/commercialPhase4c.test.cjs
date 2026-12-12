@@ -1,5 +1,31 @@
-const test=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');
-const {validateDashboardMonth,dashboardCanonicalSha256,CommercialDashboardService}=require('../dist/services/commercialDashboard');
-test('month validation is strict, JST bounded, and hash canonical',()=>{assert.doesNotThrow(()=>validateDashboardMonth('2026-12',Date.parse('2026-12-12T00:00:00Z')));assert.throws(()=>validateDashboardMonth('2027-01',Date.parse('2026-12-12T00:00:00Z')),/FUTURE_MONTH/);assert.equal(dashboardCanonicalSha256({b:2,a:1}),dashboardCanonicalSha256({a:1,b:2}));});
-test('dashboard uses read-only repeatable-read and decimal strings',async()=>{const queries=[];const client={query:async(sql)=>{queries.push(sql);if(sql.includes('authorized'))return {rows:[{allowed:true}]};if(sql.includes('commercial_staff_dashboard'))return {rows:[{revenue_yen:'3000',revenue_status:'actual',cost_total_yen:'1000',active_contracts:2,contracted_sender_seats:'4',used_bytes:'9',notifications:0}]};return {rows:[]}},release(){}};const pool={connect:async()=>client};const result=await new CommercialDashboardService(pool,pool,()=>Date.parse('2026-12-12T00:00:00Z')).dashboard({issuer:'i',subject:'s'},'2026-12');assert.equal(result.profit.value,'2000');assert.equal(result.activeContracts,'2');assert.match(queries[0],/REPEATABLE READ READ ONLY/);});
-test('phase 4-C assets preserve constraints',()=>{const sql=fs.readFileSync('docs/commercial-admin-dashboard-costs.phase4c.draft.sql','utf8');assert.match(sql,/REVIEW CANDIDATE ONLY/);assert.doesNotMatch(sql,/ALTER DEFAULT PRIVILEGES|ON ALL TABLES/);const docker=fs.readFileSync('Dockerfile.staging.admin','utf8');assert.match(docker,/USER node/);assert.match(docker,/dist\/commercial-admin-server\.js/);const server=fs.readFileSync('src/commercial-admin-server.ts','utf8');assert.match(server,/max>5/);const route=fs.readFileSync('src/routes/commercialAdministrationRoutes.ts','utf8');assert.match(route,/billingRead\.currentCsv/);});
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs');
+const {validateDashboardMonth,dashboardCanonicalSha256,CommercialDashboardService,COST_CATEGORIES}=require('../dist/services/commercialDashboard');
+const identity={issuer:'https://cloud.google.com/iap',subject:'accounts.google.com:1'};
+
+test('month and canonical cost input are strict',()=>{
+  assert.doesNotThrow(()=>validateDashboardMonth('2026-12',Date.parse('2026-12-12T00:00:00Z')));
+  assert.throws(()=>validateDashboardMonth('2027-01',Date.parse('2026-12-12T00:00:00Z')),/FUTURE_MONTH/);
+  assert.equal(dashboardCanonicalSha256({b:2,a:1}),dashboardCanonicalSha256({a:1,b:2}));
+  assert.equal(COST_CATEGORIES.length,9);
+});
+
+test('dashboard preserves unknown/not-applicable and decimal strings',async()=>{
+  const queries=[];
+  const client={query:async(sql)=>{queries.push(sql);if(sql.includes('commercial_staff_dashboard'))return {rows:[{dashboard:{activeContracts:'0',contractedSenderSeats:'0',estimatedRevenue:'0',actualCount:'0',actualRevenue:'0',usedBytes:'0',reservedBytes:'0',appliedCapacityBytes:'0',fullMonthCapacityBytes:'0',activeSenders:'0',notifications:'0',costSnapshot:null}}]};return {rows:[]};},release(){}};
+  const pool={connect:async()=>client};
+  const result=await new CommercialDashboardService(pool,pool,()=>Date.parse('2026-12-12T00:00:00Z')).dashboard(identity,'2026-12');
+  assert.deepEqual(result.revenue,{value:'0',status:'not_applicable',coverage:'full'});
+  assert.deepEqual(result.cost,{value:null,status:'unknown',coverage:'none'});
+  assert.deepEqual(result.profit,{value:null,status:'unknown',coverage:'none'});
+  assert.match(queries[0],/REPEATABLE READ READ ONLY/);
+});
+
+test('Phase 4-C assets expose protected UI and exact candidate boundary',()=>{
+  const sql=fs.readFileSync('docs/commercial-admin-dashboard-costs.phase4c.draft.sql','utf8');
+  assert.match(sql,/FORMAL CANDIDATE ONLY/);assert.match(sql,/staff_principal_permissions/);assert.doesNotMatch(sql,/commercial_staff_permissions/);
+  assert.doesNotMatch(sql,/ALTER DEFAULT PRIVILEGES|ON ALL TABLES/);
+  const html=fs.readFileSync('public/commercial-staff-candidate/index.html','utf8');assert.match(html,/\/assets\/staff\.css/);assert.match(html,/cost-csv/);
+  const customer=fs.readFileSync('public/commercial-upload/commercial.js','utf8');assert.match(customer,/customer-admin-panel/);assert.match(customer,/api\/customer-admin\/sender-permission/);
+  const docker=fs.readFileSync('Dockerfile.staging.admin','utf8');assert.match(docker,/USER node/);assert.match(docker,/dist\/commercial-admin-server\.js/);
+});

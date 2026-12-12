@@ -83,7 +83,8 @@ if (typeof document !== 'undefined') {
     sender: $('sender-name'), to: $('to'), cc: $('cc'), files: $('files'),
     preview: $('message-preview'), send: $('send-button'),
     sendStatus: $('send-status'), history: $('history-rows'),
-    historyStatus: $('history-status')
+    historyStatus: $('history-status'), customerAdmin: $('customer-admin-panel'),
+    adminHistory: $('admin-history-rows'), adminStatus: $('admin-status')
   };
   let activeKeyHex = null;
   let saveSerial = 0;
@@ -116,6 +117,10 @@ if (typeof document !== 'undefined') {
       throw error;
     }
     return response.json();
+  }
+  function adminRange(kind='transfers') { return {kind,from:$('admin-from').value,to:$('admin-to').value}; }
+  async function loadAdminHistory() {
+    const q=adminRange(),value=await api(`/api/audit-logs?kind=${q.kind}&from=${encodeURIComponent(q.from)}&to=${encodeURIComponent(q.to)}&limit=200`);ui.adminHistory.replaceChildren();for(const item of value.entries){const row=document.createElement('tr');for(const cell of[item.recordedAt,item.sender,item.to,item.filename,item.status])addTextCell(row,cell);ui.adminHistory.append(row);}setMessage(ui.adminStatus,value.hasMore?'先頭200件を表示しています。':'',false);
   }
   function unauthenticated(message, error) {
     ui.workspace.hidden = true;
@@ -233,6 +238,7 @@ if (typeof document !== 'undefined') {
     ui.auth.hidden = true;
     ui.workspace.hidden = false;
     ui.compose.hidden = session.canSend !== true;
+    ui.customerAdmin.hidden = session.role !== 'admin';
     ui.account.textContent = session.canSend === true
       ? '認証済み。所属企業の送信権限を確認しました。'
       : '認証済みですが、送信者権限がありません。';
@@ -264,6 +270,9 @@ if (typeof document !== 'undefined') {
       setMessage(ui.sendStatus, 'ログアウトに失敗しました。', true);
     }
   });
+  $('admin-history').addEventListener('click',()=>void loadAdminHistory().catch(()=>setMessage(ui.adminStatus,'企業履歴を取得できません。',true)));
+  $('admin-csv').addEventListener('click',async()=>{try{const response=await fetch('/api/audit-logs/export',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({...adminRange(),format:'csv'})});if(!response.ok)throw Error();const url=URL.createObjectURL(await response.blob()),link=document.createElement('a');link.href=url;link.download='secure-send-history.csv';link.click();URL.revokeObjectURL(url);setMessage(ui.adminStatus,'CSVを出力しました。',false);}catch{setMessage(ui.adminStatus,'CSVを出力できません。',true);}});
+  $('admin-sender-save').addEventListener('click',async()=>{try{const value=await api('/api/customer-admin/sender-permission',{method:'POST',body:JSON.stringify({targetUserId:$('admin-target-user').value,enabled:$('admin-can-send').checked,operationId:$('admin-operation').value,canonicalSha256:$('admin-hash').value})});setMessage(ui.adminStatus,'送信者権限: '+value.status,false);}catch{setMessage(ui.adminStatus,'送信者権限を変更できません。',true);}});
   $('send-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!activeKeyHex) return unauthenticated('Googleでログインしてください。', false);
@@ -322,6 +331,7 @@ if (typeof document !== 'undefined') {
     }
   });
   ui.draft.value = DEFAULT_DRAFT;
+  {const end=new Date(),start=new Date(end.getTime()-30*86400000);$('admin-from').value=start.toISOString();$('admin-to').value=end.toISOString();}
   preview();
   void initialize();
 }

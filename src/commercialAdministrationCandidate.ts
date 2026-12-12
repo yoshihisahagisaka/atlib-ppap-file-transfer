@@ -48,10 +48,10 @@ export function createCommercialAdministrationCandidateApp(options: CommercialAd
   app.use((_req, res) => res.status(404).json({ error: 'NOT_FOUND' }));
   const errors: ErrorRequestHandler = (error, _req, res, _next) => {
     options.onError?.(error);
-    if (error instanceof AuthorizationDenied) { res.status(403).json({ error: 'ACCESS_DENIED' }); return; }
-    if ((error as { code?: string })?.code === '40001') { res.status(409).json({ error: 'CONCURRENT_CHANGE' }); return; }
-    const code = error instanceof Error ? error.message : 'REQUEST_FAILED';
-    if (/CONFLICT|MISMATCH|LIMIT|LAST_ACTIVE_ADMIN|NOT_FOUND|NOT_APPLICABLE|NOT_ENDED|REQUIRED/.test(code)) { res.status(409).json({ error: code }); return; }
+    const sqlCode=(error as {code?:string})?.code,code=error instanceof Error?error.message:'';
+    if (error instanceof AuthorizationDenied||sqlCode==='42501'||code==='ACCESS_DENIED'||code==='STAFF_ACCESS_DENIED') { res.status(403).json({ error: 'ACCESS_DENIED' }); return; }
+    if (sqlCode==='40001'||sqlCode==='23505'||/CONFLICT|MISMATCH|LIMIT|LAST_ACTIVE_ADMIN|NOT_FOUND|NOT_APPLICABLE|NOT_ENDED|REQUIRED/.test(code)) { res.status(409).json({ error: 'ADMIN_CONFLICT' }); return; }
+    if (/^INVALID_|FUTURE_MONTH/.test(code)||sqlCode==='22023') { res.status(400).json({error:'INVALID_REQUEST'}); return; }
     res.status(500).json({ error: 'ADMIN_REQUEST_FAILED' });
   };
   app.use(errors); return app;
