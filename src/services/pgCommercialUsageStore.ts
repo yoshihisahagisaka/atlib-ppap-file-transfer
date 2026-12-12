@@ -23,6 +23,11 @@ export class PgCommercialUsageStore implements UsageStore {
     this.pool = pool; this.precondition = precondition; this.options = options;
   }
   async transaction<T>(org: string, periodId: string, work: (tx: UsageTransaction) => Promise<T>): Promise<T> {
+    return this.transactionWithClient(org,periodId,(_client,tx)=>work(tx));
+  }
+  /** Approved administration candidates can add contract writes on this exact connection/transaction. */
+  async transactionWithClient<T>(org:string,periodId:string,
+    work:(client:UsageSqlClient,tx:UsageTransaction)=>Promise<T>):Promise<T>{
     identifier(org); identifier(periodId); const c = await this.pool.connect();
     try {
       await c.query('BEGIN ISOLATION LEVEL READ COMMITTED');
@@ -106,7 +111,7 @@ export class PgCommercialUsageStore implements UsageStore {
           return integer(Number(row?.total), 'WINDOW_BYTES');
         },
       };
-      const result = await work(tx); await c.query('COMMIT'); return result;
+      const result = await work(c,tx); await c.query('COMMIT'); return result;
     } catch (e) { try { await c.query('ROLLBACK'); } catch { /* Preserve the originating failure. */ } throw e; } finally { c.release(); }
   }
 }

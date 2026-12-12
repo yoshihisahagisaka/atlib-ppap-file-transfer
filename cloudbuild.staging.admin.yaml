@@ -1,0 +1,11 @@
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: ['build','--file','Dockerfile.staging.admin','--tag','${_IMAGE_URI}:${_SOURCE_REVISION}','.']
+  - name: gcr.io/cloud-builders/docker
+    args: ['push','${_IMAGE_URI}:${_SOURCE_REVISION}']
+images: ['${_IMAGE_URI}:${_SOURCE_REVISION}']
+options:
+  logging: CLOUD_LOGGING_ONLY
+substitutions:
+  _IMAGE_URI: asia-northeast1-docker.pkg.dev/$PROJECT_ID/secure-send-stg/secure-send-admin
+  _SOURCE_REVISION: local-review-only

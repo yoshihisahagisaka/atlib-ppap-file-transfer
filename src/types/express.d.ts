@@ -5,6 +5,7 @@ declare global {
     interface Request {
       sendPrincipal?: import('../services/commercialIdentity').SendPrincipal;
       userEmail?: string;
+      staffIdentity?: import('../lib/iapGoogleIdentity').VerifiedIapGoogleIdentity;
     }
   }
 }

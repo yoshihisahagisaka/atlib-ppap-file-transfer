@@ -6,7 +6,7 @@ const {generateKeyPair,exportJWK,SignJWT,createLocalJWKSet}=require('jose');
 const audience='/projects/747923289662/locations/asia-northeast1/services/secure-send-upload-stg';
 const operator={email:'operator@example.invalid',hostedDomain:'example.invalid'};
 const googleSubject='123456789012345678901';
-let privateKey,otherPrivateKey,verify,fromHeaders;
+let privateKey,otherPrivateKey,verify,verifyAssertion,fromHeaders;
 
 before(async()=>{
  const pair=await generateKeyPair('ES256'),other=await generateKeyPair('ES256');
@@ -14,6 +14,7 @@ before(async()=>{
  const jwk=await exportJWK(pair.publicKey);jwk.kid='fixture-iap-key';jwk.alg='ES256';jwk.use='sig';
  const lib=require('../dist/lib/iapGoogleIdentity');
  verify=lib.createIapGoogleIdentityVerifier(createLocalJWKSet({keys:[jwk]}));
+ verifyAssertion=lib.createIapGoogleAssertionVerifier(createLocalJWKSet({keys:[jwk]}));
  fromHeaders=(headers)=>lib.verifyIapGoogleIdentityFromHeaders(headers,audience,operator,verify);
 });
 
@@ -27,6 +28,10 @@ async function assertion(overrides={},key=privateKey,header={alg:'ES256',kid:'fi
 
 test('verified Google IAP assertion normalizes only the signed Google subject',async()=>{
  assert.deepEqual(await verify(await assertion(),audience,operator),{issuer:'https://accounts.google.com',subject:googleSubject});
+});
+test('staff verifier returns only signed Google identity attributes before database authorization',async()=>{
+ const value=await verifyAssertion(await assertion(),audience);
+ assert.deepEqual(value,{issuer:'https://accounts.google.com',subject:googleSubject,email:operator.email,hostedDomain:operator.hostedDomain});
 });
 
 for(const [name,make] of [

@@ -1,0 +1,26 @@
+FROM node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS build
+WORKDIR /app
+COPY package.json package-lock.json tsconfig.json ./
+RUN npm ci
+COPY src ./src
+RUN npm run build
+
+FROM node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS runtime
+ENV NODE_ENV=production APP_MODE=commercial-admin
+WORKDIR /app
+RUN apt-get update \
+    && apt-get install -y --only-upgrade --no-install-recommends \
+      zlib1g libpam0g libpam-modules libpam-modules-bin libpam-runtime \
+    && test "$(dpkg-query -W -f='${source:Package}' zlib1g)" = "zlib" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge '1:1.2.13.dfsg-1+deb12u1' \
+    && for package in libpam0g libpam-modules libpam-modules-bin libpam-runtime; do \
+      test "$(dpkg-query -W -f='${source:Package}' "$package")" = "pam"; \
+      dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge '1.5.2-6+deb12u3'; \
+    done \
+    && rm -rf /var/lib/apt/lists/*
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev && rm -rf /root/.npm /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
+COPY --from=build /app/dist ./dist
+COPY public/commercial-staff-candidate ./public/commercial-staff-candidate
+USER node
+CMD ["node","dist/commercial-admin-server.js"]

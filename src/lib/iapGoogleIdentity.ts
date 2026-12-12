@@ -16,17 +16,23 @@ export interface VerifiedIapGoogleIdentity {
   subject: string;
 }
 
+export interface VerifiedIapGoogleAssertion extends VerifiedIapGoogleIdentity {
+  email: string;
+  hostedDomain?: string;
+}
+
 type VerifyIapGoogleIdentity = (
   assertion: string,
   expectedAudience: string,
   allowedOperator: AllowedIapOperator,
 ) => Promise<VerifiedIapGoogleIdentity>;
+type VerifyIapGoogleAssertion = (assertion: string, expectedAudience: string) => Promise<VerifiedIapGoogleAssertion>;
 
 function reject(): never { throw new Error('IAP_IDENTITY_REJECTED'); }
 
-export function createIapGoogleIdentityVerifier(keys: JWTVerifyGetKey): VerifyIapGoogleIdentity {
-  return async (assertion, expectedAudience, allowedOperator) => {
-    if (!assertion || !expectedAudience || !allowedOperator?.email) reject();
+export function createIapGoogleAssertionVerifier(keys: JWTVerifyGetKey): VerifyIapGoogleAssertion {
+  return async (assertion, expectedAudience) => {
+    if (!assertion || !expectedAudience) reject();
     try {
       const { payload, protectedHeader } = await jwtVerify(assertion, keys, {
         algorithms: ['ES256'],
@@ -42,17 +48,29 @@ export function createIapGoogleIdentityVerifier(keys: JWTVerifyGetKey): VerifyIa
       if (payload.identity_source !== 'GOOGLE' || payload.gcip !== undefined ||
           payload.workforce_identity !== undefined) reject();
       const email = typeof payload.email === 'string' ? payload.email.toLowerCase() : '';
-      if (email !== allowedOperator.email.toLowerCase()) reject();
-      if (allowedOperator.hostedDomain !== undefined && payload.hd !== allowedOperator.hostedDomain) reject();
+      if (!email || !/^[^\s@]+@[^\s@]+$/.test(email)) reject();
       if (typeof payload.sub !== 'string' || !payload.sub.startsWith(GOOGLE_SUBJECT_PREFIX)) reject();
       const subject = payload.sub.slice(GOOGLE_SUBJECT_PREFIX.length);
       if (!/^[0-9]{1,255}$/.test(subject)) reject();
-      return { issuer: 'https://accounts.google.com', subject };
+      return { issuer: 'https://accounts.google.com', subject, email,
+        ...(typeof payload.hd === 'string' ? { hostedDomain: payload.hd } : {}) };
     } catch { reject(); }
   };
 }
 
+export function createIapGoogleIdentityVerifier(keys: JWTVerifyGetKey): VerifyIapGoogleIdentity {
+  const verifyAssertion = createIapGoogleAssertionVerifier(keys);
+  return async (assertion, expectedAudience, allowedOperator) => {
+    if (!allowedOperator?.email) reject();
+    const identity = await verifyAssertion(assertion, expectedAudience);
+    if (identity.email !== allowedOperator.email.toLowerCase()) reject();
+    if (allowedOperator.hostedDomain !== undefined && identity.hostedDomain !== allowedOperator.hostedDomain) reject();
+    return { issuer: identity.issuer, subject: identity.subject };
+  };
+}
+
 export const verifyIapGoogleIdentity = createIapGoogleIdentityVerifier(remoteIapKeys);
+export const verifyIapGoogleAssertion = createIapGoogleAssertionVerifier(remoteIapKeys);
 
 export async function verifyIapGoogleIdentityFromHeaders(
   headers: Record<string, string | string[] | undefined>,
