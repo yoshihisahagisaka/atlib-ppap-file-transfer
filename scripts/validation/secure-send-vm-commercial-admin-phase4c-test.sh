@@ -30,7 +30,8 @@ INSERT INTO commercial_contract_revisions(organization_id,revision,approval_refe
 INSERT INTO transfer_groups(id,sender_email,sender_name,recipient_note,token_hash,expires_at,max_downloads,organization_id,sender_user_id,notified_at)
  VALUES('30000000-0000-4000-8000-000000000099','masked@example.invalid','masked',NULL,'phase4c-token',now()+interval '1 day',3,'10000000-0000-4000-8000-000000000099','20000000-0000-4000-8000-000000000099',now());
 INSERT INTO audit_logs(id,group_id,event,actor,detail) VALUES('40000000-0000-4000-8000-000000000099','30000000-0000-4000-8000-000000000099','notification_started','system','{\"attemptId\":\"40000000-0000-4000-8000-000000000099\"}'),
- (gen_random_uuid(),'30000000-0000-4000-8000-000000000099','notification_accepted','system','{\"attemptId\":\"40000000-0000-4000-8000-000000000099\"}');"
+ (gen_random_uuid(),'30000000-0000-4000-8000-000000000099','notification_accepted','system','{\"attemptId\":\"40000000-0000-4000-8000-000000000099\"}'),
+ (gen_random_uuid(),'30000000-0000-4000-8000-000000000099','notification_accepted','system','{\"attemptId\":\"not-a-uuid\"}');"
 
 if sudo -n docker exec "$postgres" psql -X -q -U commercial_staff_writer -d secure_send_staging -c "UPDATE commercial_monthly_cost_snapshots SET total_yen=0" >/dev/null 2>&1; then stop COST_UPDATE_ALLOWED; fi
 if sudo -n docker exec "$postgres" psql -X -q -U commercial_staff_writer -d secure_send_staging -c "TRUNCATE commercial_monthly_cost_snapshots" >/dev/null 2>&1; then stop COST_TRUNCATE_ALLOWED; fi

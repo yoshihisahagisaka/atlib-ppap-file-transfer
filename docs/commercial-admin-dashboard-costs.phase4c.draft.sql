@@ -115,8 +115,13 @@ BEGIN
     JOIN commercial_price_versions pv ON pv.price_version_id=cr.price_version_id GROUP BY pv.channel),
   estimate_channels AS(SELECT pv.channel,COALESCE(sum(a.monthly_subtotal_yen),0) amount FROM active a
     JOIN commercial_price_versions pv ON pv.price_version_id=a.price_version_id GROUP BY pv.channel),
+  usage_rows AS(SELECT organization_id,consumed_bytes,reserved_bytes,(allowance->>'baseQuotaBytes')::bigint+extra_bytes applied
+    FROM send_usage_periods WHERE period_id=to_char(p_month,'YYYY-MM')),
   usage AS(SELECT COALESCE(sum(consumed_bytes),0) used,COALESCE(sum(reserved_bytes),0) reserved,
-    COALESCE(sum((allowance->>'baseQuotaBytes')::bigint+extra_bytes),0) applied,count(*) organizations FROM send_usage_periods WHERE period_id=to_char(p_month,'YYYY-MM')),
+    COALESCE(sum(applied),0) applied,count(*) organizations FROM usage_rows),
+  usage_coverage AS(SELECT
+    (SELECT count(*) FROM active a WHERE NOT EXISTS(SELECT 1 FROM usage_rows u WHERE u.organization_id=a.organization_id)) missing,
+    (SELECT count(*) FROM usage_rows u WHERE NOT EXISTS(SELECT 1 FROM active a WHERE a.organization_id=u.organization_id)) extra),
   cost AS(SELECT jsonb_build_object('version',version,'operationId',operation_id,'approvalReference',approval_reference,
     'payload',payload,'totalYen',total_yen::text,'canonicalSha256',canonical_sha256,'createdAt',created_at) snapshot
     FROM commercial_monthly_cost_snapshots WHERE month=p_month ORDER BY version DESC LIMIT 1)
@@ -131,15 +136,18 @@ BEGIN
     'estimatedRevenueUnSpecial',COALESCE((SELECT amount FROM estimate_channels WHERE channel='un_special'),0)::text,
     'usedBytes',usage.used::text,'reservedBytes',usage.reserved::text,'appliedCapacityBytes',usage.applied::text,
     'usageOrganizations',usage.organizations::text,
+    'usageCoverageStatus',CASE WHEN (SELECT count(*) FROM active)=0 THEN 'not_applicable'
+      WHEN usage.organizations=0 THEN 'unknown'
+      WHEN (SELECT missing FROM usage_coverage)=0 AND (SELECT extra FROM usage_coverage)=0 THEN 'full' ELSE 'partial' END,
     'fullMonthCapacityBytes',((SELECT COALESCE(sum(contracted_sender_seats),0) FROM active)*5000000000::bigint)::text,
     'activeSenders',CASE WHEN p_month=date_trunc('month',CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Tokyo')::date
       THEN (SELECT count(*) FROM memberships m JOIN organizations o ON o.id=m.organization_id
         JOIN users u ON u.id=m.user_id WHERE o.status='active' AND u.status='active' AND m.status='active' AND m.can_send)::text ELSE NULL END,
     'notifications',(SELECT count(*) FROM transfer_groups g WHERE g.organization_id IS NOT NULL
       AND g.notified_at>=month_start AND g.notified_at<month_end AND EXISTS(SELECT 1 FROM audit_logs accepted
-        JOIN audit_logs started ON started.id=(accepted.detail->>'attemptId')::uuid AND started.group_id=g.id
+        JOIN audit_logs started ON started.id::text=accepted.detail->>'attemptId' AND started.group_id=g.id
           AND started.event='notification_started' AND started.actor='system'
-        WHERE accepted.group_id=g.id AND accepted.event='notification_accepted'))::text,
+        WHERE accepted.group_id=g.id AND accepted.event='notification_accepted' AND accepted.actor='system'))::text,
     'costSnapshot',(SELECT snapshot FROM cost)) INTO result FROM usage;
   RETURN result;
 END $$;
