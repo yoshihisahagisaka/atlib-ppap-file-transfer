@@ -67,7 +67,7 @@ export function mountCommercialUpload(app: Express, pool: Pool, storage: Storage
     const draftKey=createHmac('sha256',secret).update(
       'secure-send:commercial-message:v1:'+p.organization.id+':'+p.user.id
     ).digest('hex');
-    res.json({organizationId:p.organization.id,role:p.membership.role,canSend:p.membership.canSend,
+    res.json({organizationId:p.organization.id,userId:p.user.id,role:p.membership.role,canSend:p.membership.canSend,
       draftKey});
   });
   const connection = (principal: SendPrincipal) =>

@@ -1,11 +1,11 @@
 {
   "version": 1,
   "status": "FORMAL_CANDIDATE_NOT_APPROVED_FOR_REAL_DATABASE",
-  "sourceHead": "42f56d950c4fbb181b09ea39d767b1d892354935",
+  "sourceHead": "03a8948c0a568cda82f8a0e1e96a28e8388965a9",
   "target": { "database": "secure_send_staging", "owner": "send_migrator", "postgresMajor": 17 },
   "requiredExistingLedger": ["001_init.sql","002_transfer_groups.sql","003_sender_name.sql","004_group_download.sql","006_recipient_cc.sql","007_tenant_foundation.sql","008_commercial_transfer_connection.sql","009_commercial_usage.sql","010_validation_runtime_acl.sql","011_commercial_admin_schema.sql","012_commercial_admin_staff_read_acl.sql","013_commercial_admin_write_acl.sql"],
   "entries": [
-    {"ledgerName":"014_commercial_admin_dashboard_costs.sql","path":"docs/commercial-admin-dashboard-costs.phase4c.draft.sql","bytes":10139,"sha256":"4cb14c01cb6a000cf384725a9a4673658f14479f342c4cf5de79db55f97bf090","gitBlob":"a456bc5f0dafe07bae0a14578f0d751270a61345"}
+    {"ledgerName":"014_commercial_admin_dashboard_costs.sql","path":"docs/commercial-admin-dashboard-costs.phase4c.draft.sql","bytes":15375,"sha256":"b0c454c36af0b0a66198e75a55229485d1f84eecd746ddde08fa35613886d5c1","gitBlob":"39e257953565617f310fe49f83eabc58b7d209dd"}
   ],
   "sharedRunnerPolicy": "DENY: 014 remains outside migrations/ and requires a separately approved apply gate",
   "pricing": "Issue #13 formulas unchanged; revenue-return conditions remain not implemented"

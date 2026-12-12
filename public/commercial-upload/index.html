@@ -100,7 +100,7 @@ footer{text-align:center;font-size:.77rem;color:var(--muted);margin-top:20px}
         <h2>企業管理</h2><p class="hint">企業管理者だけが利用できます。他企業の情報は取得できません。</p>
         <label>開始日時（UTC）<input id="admin-from" type="text" placeholder="2026-12-01T00:00:00.000Z"></label><label>終了日時（UTC）<input id="admin-to" type="text" placeholder="2027-01-01T00:00:00.000Z"></label><div class="actions"><button id="admin-history" type="button" class="secondary">履歴表示</button><button id="admin-csv" type="button" class="secondary">CSV出力</button></div>
         <div class="table-wrap"><table><thead><tr><th>記録日時</th><th>送信者</th><th>宛先</th><th>ファイル</th><th>状態</th></tr></thead><tbody id="admin-history-rows"></tbody></table></div>
-        <h3>送信者権限</h3><label>対象ユーザーUUID <input id="admin-target-user" type="text"></label><label class="checkbox"><input id="admin-can-send" type="checkbox"><span>送信を許可</span></label><label>操作ID <input id="admin-operation" type="text" maxlength="160"></label><label>Canonical SHA-256 <input id="admin-hash" type="text" pattern="[0-9a-f]{64}"></label><button id="admin-sender-save" type="button">変更</button><p id="admin-status" class="status" role="status"></p>
+        <h3>送信者権限</h3><label>対象ユーザーUUID <input id="admin-target-user" type="text"></label><label class="checkbox"><input id="admin-can-send" type="checkbox"><span>送信を許可</span></label><label>操作ID（自動生成）<input id="admin-operation" type="text" readonly></label><label>Canonical SHA-256（自動計算）<input id="admin-hash" type="text" readonly></label><button id="admin-sender-save" type="button">変更</button><p id="admin-status" class="status" role="status"></p>
       </section>
     </section>
   </main>

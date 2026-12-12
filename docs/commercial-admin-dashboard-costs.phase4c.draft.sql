@@ -10,20 +10,42 @@ DECLARE line JSONB; categories TEXT[]:=ARRAY[]::TEXT[];
   allowed CONSTANT TEXT[]:=ARRAY['cloud_sql','cloud_run','storage','network','registry',
     'secret_manager','logging_monitoring','mail','other'];
 BEGIN
-  IF jsonb_typeof(value)<>'object' OR jsonb_typeof(value->'lines')<>'array'
+  IF jsonb_typeof(value) IS DISTINCT FROM 'object' OR (SELECT count(*) FROM jsonb_object_keys(value))<>9
+    OR NOT (value ?& ARRAY['month','operationId','approvalReference','expectedVersion','environment','projectId','currency','taxTreatment','lines'])
+    OR jsonb_typeof(value->'month') IS DISTINCT FROM 'string'
+    OR jsonb_typeof(value->'operationId') IS DISTINCT FROM 'string'
+    OR jsonb_typeof(value->'approvalReference') IS DISTINCT FROM 'string'
+    OR jsonb_typeof(value->'expectedVersion') IS DISTINCT FROM 'number'
+    OR value->>'environment' IS DISTINCT FROM 'staging'
+    OR value->>'projectId' IS DISTINCT FROM 'atlib-secure-send-stg'
+    OR value->>'currency' IS DISTINCT FROM 'JPY'
+    OR value->>'taxTreatment' IS DISTINCT FROM 'tax_exclusive'
+    OR length(value->>'operationId') NOT BETWEEN 1 AND 160
+    OR length(value->>'approvalReference') NOT BETWEEN 1 AND 160
+    OR jsonb_typeof(value->'lines') IS DISTINCT FROM 'array'
     OR jsonb_array_length(value->'lines')<>9 THEN RETURN FALSE; END IF;
   FOR line IN SELECT item FROM jsonb_array_elements(value->'lines') item LOOP
-    IF jsonb_typeof(line)<>'object' OR NOT (line ?& ARRAY['category','sourceRef','status','coverage','amountYen'])
-      OR line->>'category'<>ALL(allowed) OR line->>'category'=ANY(categories)
-      OR length(btrim(line->>'sourceRef'))=0
-      OR line->>'status' NOT IN('estimate','actual','not_applicable')
-      OR line->>'coverage' NOT IN('full','partial')
-      OR COALESCE(line->>'amountYen','') !~ '^-?[0-9]+$'
-      OR (line->>'status'='not_applicable' AND line->>'amountYen'<>'0') THEN RETURN FALSE; END IF;
+    IF jsonb_typeof(line) IS DISTINCT FROM 'object' OR (SELECT count(*) FROM jsonb_object_keys(line))<>6
+      OR NOT (line ?& ARRAY['category','sourceRef','status','coverage','amountYen','note'])
+      OR jsonb_typeof(line->'category') IS DISTINCT FROM 'string'
+      OR jsonb_typeof(line->'sourceRef') IS DISTINCT FROM 'string'
+      OR jsonb_typeof(line->'status') IS DISTINCT FROM 'string'
+      OR jsonb_typeof(line->'coverage') IS DISTINCT FROM 'string'
+      OR jsonb_typeof(line->'amountYen') IS DISTINCT FROM 'string'
+      OR jsonb_typeof(line->'note') NOT IN('string','null')
+      OR NOT ((line->>'category'=ANY(allowed)) IS TRUE) OR ((line->>'category'=ANY(categories)) IS TRUE)
+      OR length(btrim(line->>'sourceRef')) NOT BETWEEN 1 AND 160
+      OR NOT ((line->>'status'=ANY(ARRAY['estimate','actual','not_applicable'])) IS TRUE)
+      OR NOT ((line->>'coverage'=ANY(ARRAY['full','partial'])) IS TRUE)
+      OR NOT ((line->>'amountYen'~'^-?[0-9]{1,13}$') IS TRUE) THEN RETURN FALSE; END IF;
+    IF (line->>'amountYen')::numeric NOT BETWEEN -9999999999999 AND 9999999999999 THEN RETURN FALSE; END IF;
+    IF line->>'status'='not_applicable' AND NOT (line->>'amountYen'='0' AND line->>'coverage'='full'
+      AND jsonb_typeof(line->'note')='string' AND length(btrim(line->>'note')) BETWEEN 1 AND 500) THEN RETURN FALSE; END IF;
+    IF jsonb_typeof(line->'note')='string' AND length(line->>'note')>500 THEN RETURN FALSE; END IF;
     categories:=array_append(categories,line->>'category');
   END LOOP;
-  RETURN (SELECT array_agg(x ORDER BY x) FROM unnest(categories)x)=
-    (SELECT array_agg(x ORDER BY x) FROM unnest(allowed)x);
+  RETURN ((SELECT array_agg(x ORDER BY x) FROM unnest(categories)x)=
+    (SELECT array_agg(x ORDER BY x) FROM unnest(allowed)x)) IS TRUE;
 END $$;
 
 CREATE FUNCTION commercial_cost_payload_total(value JSONB) RETURNS BIGINT
@@ -35,18 +57,18 @@ CREATE TABLE commercial_monthly_cost_snapshots(
   month DATE NOT NULL CHECK(month=date_trunc('month',month)::date),
   version INTEGER NOT NULL CHECK(version>0), operation_id TEXT NOT NULL UNIQUE,
   approval_reference TEXT NOT NULL CHECK(length(btrim(approval_reference))>0),
-  payload JSONB NOT NULL CHECK(commercial_cost_payload_valid(payload)),
+  payload JSONB NOT NULL CHECK(commercial_cost_payload_valid(payload) IS TRUE),
   total_yen BIGINT NOT NULL,
   canonical_sha256 CHAR(64) NOT NULL CHECK(canonical_sha256~'^[0-9a-f]{64}$'),
   actor_issuer TEXT NOT NULL, actor_subject TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(month,version),
   FOREIGN KEY(actor_issuer,actor_subject) REFERENCES staff_principals(issuer,subject),
-  CHECK(payload->>'month'=to_char(month,'YYYY-MM')),
-  CHECK((payload->>'operationId')=operation_id),
-  CHECK((payload->>'approvalReference')=approval_reference),
-  CHECK((payload->>'expectedVersion')::integer=version-1),
-  CHECK(total_yen=commercial_cost_payload_total(payload)),
-  CHECK(canonical_sha256=encode(sha256(convert_to(payload::text,'UTF8')),'hex'))
+  CHECK((payload->>'month'=to_char(month,'YYYY-MM')) IS TRUE),
+  CHECK(((payload->>'operationId')=operation_id) IS TRUE),
+  CHECK(((payload->>'approvalReference')=approval_reference) IS TRUE),
+  CHECK(((payload->>'expectedVersion')::integer=version-1) IS TRUE),
+  CHECK((total_yen=commercial_cost_payload_total(payload)) IS TRUE),
+  CHECK((canonical_sha256=encode(sha256(convert_to(payload::text,'UTF8')),'hex')) IS TRUE)
 );
 
 CREATE FUNCTION commercial_cost_snapshots_immutable() RETURNS TRIGGER LANGUAGE plpgsql AS $$
@@ -78,12 +100,23 @@ BEGIN
         WHERE x.organization_id=cr.organization_id AND x.contract_revision=cr.revision)
     ORDER BY cr.organization_id,cr.effective_from DESC,cr.revision DESC
   ), active AS(SELECT * FROM contracts WHERE event_type<>'ended'),
-  actual AS(SELECT count(*) count,COALESCE(sum(s.subtotal_yen),0) amount
-    FROM commercial_billing_current_versions v JOIN commercial_billing_statements s USING(organization_id,billing_month,statement_version)
+  statements AS(SELECT s.* FROM commercial_billing_current_versions v JOIN commercial_billing_statements s USING(organization_id,billing_month,statement_version)
     WHERE v.billing_month=p_month AND s.state IN('finalized','corrected')),
+  actual AS(SELECT count(*) count,COALESCE(sum(subtotal_yen),0) amount FROM statements),
+  completeness AS(SELECT
+    (SELECT count(*) FROM active a WHERE NOT EXISTS(SELECT 1 FROM statements s JOIN commercial_billing_statement_lines l
+      USING(organization_id,billing_month,statement_version) WHERE s.organization_id=a.organization_id AND l.contract_revision=a.revision)) unfinalized,
+    (SELECT count(*) FROM statements s WHERE NOT EXISTS(SELECT 1 FROM commercial_billing_statement_lines l
+      JOIN commercial_contract_revisions cr ON cr.organization_id=l.organization_id AND cr.revision=l.contract_revision
+      WHERE l.organization_id=s.organization_id AND l.billing_month=s.billing_month AND l.statement_version=s.statement_version)) exceptions),
+  channels AS(SELECT pv.channel,COALESCE(sum(s.subtotal_yen),0) amount FROM statements s
+    JOIN commercial_billing_statement_lines l USING(organization_id,billing_month,statement_version)
+    JOIN commercial_contract_revisions cr ON cr.organization_id=l.organization_id AND cr.revision=l.contract_revision
+    JOIN commercial_price_versions pv ON pv.price_version_id=cr.price_version_id GROUP BY pv.channel),
+  estimate_channels AS(SELECT pv.channel,COALESCE(sum(a.monthly_subtotal_yen),0) amount FROM active a
+    JOIN commercial_price_versions pv ON pv.price_version_id=a.price_version_id GROUP BY pv.channel),
   usage AS(SELECT COALESCE(sum(consumed_bytes),0) used,COALESCE(sum(reserved_bytes),0) reserved,
-    COALESCE(sum((allowance->>'baseQuotaBytes')::bigint),0) applied FROM send_usage_periods WHERE period_id=to_char(p_month,'YYYY-MM')),
-  entitlement AS(SELECT COALESCE(sum(full_month_capacity_bytes),0) capacity FROM commercial_entitlement_snapshots WHERE period_id=to_char(p_month,'YYYY-MM')),
+    COALESCE(sum((allowance->>'baseQuotaBytes')::bigint+extra_bytes),0) applied,count(*) organizations FROM send_usage_periods WHERE period_id=to_char(p_month,'YYYY-MM')),
   cost AS(SELECT jsonb_build_object('version',version,'operationId',operation_id,'approvalReference',approval_reference,
     'payload',payload,'totalYen',total_yen::text,'canonicalSha256',canonical_sha256,'createdAt',created_at) snapshot
     FROM commercial_monthly_cost_snapshots WHERE month=p_month ORDER BY version DESC LIMIT 1)
@@ -91,13 +124,38 @@ BEGIN
     'contractedSenderSeats',(SELECT COALESCE(sum(contracted_sender_seats),0) FROM active)::text,
     'estimatedRevenue',(SELECT COALESCE(sum(monthly_subtotal_yen),0) FROM active)::text,
     'actualCount',(SELECT count FROM actual)::text,'actualRevenue',(SELECT amount FROM actual)::text,
+    'unfinalizedContracts',(SELECT unfinalized FROM completeness)::text,'billingExceptions',(SELECT exceptions FROM completeness)::text,
+    'actualRevenueGeneral',COALESCE((SELECT amount FROM channels WHERE channel='general'),0)::text,
+    'actualRevenueUnSpecial',COALESCE((SELECT amount FROM channels WHERE channel='un_special'),0)::text,
+    'estimatedRevenueGeneral',COALESCE((SELECT amount FROM estimate_channels WHERE channel='general'),0)::text,
+    'estimatedRevenueUnSpecial',COALESCE((SELECT amount FROM estimate_channels WHERE channel='un_special'),0)::text,
     'usedBytes',usage.used::text,'reservedBytes',usage.reserved::text,'appliedCapacityBytes',usage.applied::text,
-    'fullMonthCapacityBytes',entitlement.capacity::text,
+    'usageOrganizations',usage.organizations::text,
+    'fullMonthCapacityBytes',((SELECT COALESCE(sum(contracted_sender_seats),0) FROM active)*5000000000::bigint)::text,
     'activeSenders',CASE WHEN p_month=date_trunc('month',CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Tokyo')::date
-      THEN (SELECT count(*) FROM memberships WHERE status='active' AND can_send)::text ELSE NULL END,
-    'notifications',(SELECT count(*) FROM transfer_groups WHERE notified_at>=month_start AND notified_at<month_end)::text,
-    'costSnapshot',(SELECT snapshot FROM cost)) INTO result FROM usage,entitlement;
+      THEN (SELECT count(*) FROM memberships m JOIN organizations o ON o.id=m.organization_id
+        JOIN users u ON u.id=m.user_id WHERE o.status='active' AND u.status='active' AND m.status='active' AND m.can_send)::text ELSE NULL END,
+    'notifications',(SELECT count(*) FROM transfer_groups g WHERE g.organization_id IS NOT NULL
+      AND g.notified_at>=month_start AND g.notified_at<month_end AND EXISTS(SELECT 1 FROM audit_logs accepted
+        JOIN audit_logs started ON started.id=(accepted.detail->>'attemptId')::uuid AND started.group_id=g.id
+          AND started.event='notification_started' AND started.actor='system'
+        WHERE accepted.group_id=g.id AND accepted.event='notification_accepted'))::text,
+    'costSnapshot',(SELECT snapshot FROM cost)) INTO result FROM usage;
   RETURN result;
+END $$;
+
+CREATE FUNCTION commercial_staff_reconcile_cost_snapshot(p_issuer TEXT,p_subject TEXT,p_operation_id TEXT,p_month DATE,p_sha256 TEXT)
+RETURNS TEXT LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE snapshot commercial_monthly_cost_snapshots%ROWTYPE;
+BEGIN
+  IF NOT commercial_staff_is_authorized(p_issuer,p_subject,'costs:write') THEN
+    RAISE EXCEPTION 'STAFF_ACCESS_DENIED' USING ERRCODE='42501';
+  END IF;
+  SELECT * INTO snapshot FROM commercial_monthly_cost_snapshots WHERE operation_id=p_operation_id;
+  IF NOT FOUND THEN RETURN 'ABSENT'; END IF;
+  IF snapshot.actor_issuer=p_issuer AND snapshot.actor_subject=p_subject AND snapshot.month=p_month
+    AND snapshot.canonical_sha256=p_sha256 THEN RETURN 'COMMITTED'; END IF;
+  RETURN 'STOP';
 END $$;
 
 CREATE FUNCTION commercial_staff_write_cost_snapshot(p_issuer TEXT,p_subject TEXT,p_month DATE,
@@ -137,9 +195,11 @@ END $$;
 
 REVOKE ALL ON FUNCTION commercial_cost_payload_valid(JSONB) FROM PUBLIC;
 REVOKE ALL ON FUNCTION commercial_cost_payload_total(JSONB) FROM PUBLIC;
+REVOKE ALL ON FUNCTION commercial_cost_snapshots_immutable() FROM PUBLIC;
 REVOKE ALL ON FUNCTION commercial_staff_dashboard(TEXT,TEXT,DATE) FROM PUBLIC;
 REVOKE ALL ON FUNCTION commercial_staff_write_cost_snapshot(TEXT,TEXT,DATE,TEXT,TEXT,INTEGER,JSONB,TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION commercial_staff_reconcile_cost_snapshot(TEXT,TEXT,TEXT,DATE,TEXT) FROM PUBLIC;
 REVOKE ALL ON commercial_monthly_cost_snapshots FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION commercial_staff_dashboard(TEXT,TEXT,DATE) TO commercial_staff_readonly;
 GRANT EXECUTE ON FUNCTION commercial_staff_write_cost_snapshot(TEXT,TEXT,DATE,TEXT,TEXT,INTEGER,JSONB,TEXT) TO commercial_staff_writer;
-GRANT SELECT ON commercial_monthly_cost_snapshots TO commercial_staff_readonly,commercial_staff_writer;
+GRANT EXECUTE ON FUNCTION commercial_staff_reconcile_cost_snapshot(TEXT,TEXT,TEXT,DATE,TEXT) TO commercial_staff_writer;

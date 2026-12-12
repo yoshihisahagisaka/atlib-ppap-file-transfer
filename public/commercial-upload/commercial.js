@@ -86,7 +86,7 @@ if (typeof document !== 'undefined') {
     historyStatus: $('history-status'), customerAdmin: $('customer-admin-panel'),
     adminHistory: $('admin-history-rows'), adminStatus: $('admin-status')
   };
-  let activeKeyHex = null;
+  let activeKeyHex = null, activePrincipal = null;
   let saveSerial = 0;
 
   function selectedFiles() {
@@ -119,6 +119,9 @@ if (typeof document !== 'undefined') {
     return response.json();
   }
   function adminRange(kind='transfers') { return {kind,from:$('admin-from').value,to:$('admin-to').value}; }
+  function canonical(value){if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';if(value&&typeof value==='object')return '{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}';return JSON.stringify(value);}
+  async function canonicalSha256(value){const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(canonical(value)));return [...new Uint8Array(digest)].map(value=>value.toString(16).padStart(2,'0')).join('');}
+  function clearCustomerAdmin(){ui.adminHistory.replaceChildren();ui.adminStatus.textContent='';for(const id of['admin-target-user','admin-operation','admin-hash'])$(id).value='';$('admin-can-send').checked=false;ui.customerAdmin.hidden=true;activePrincipal=null;}
   async function loadAdminHistory() {
     const q=adminRange(),value=await api(`/api/audit-logs?kind=${q.kind}&from=${encodeURIComponent(q.from)}&to=${encodeURIComponent(q.to)}&limit=200`);ui.adminHistory.replaceChildren();for(const item of value.entries){const row=document.createElement('tr');for(const cell of[item.recordedAt,item.sender,item.to,item.filename,item.status])addTextCell(row,cell);ui.adminHistory.append(row);}setMessage(ui.adminStatus,value.hasMore?'先頭200件を表示しています。':'',false);
   }
@@ -136,6 +139,7 @@ if (typeof document !== 'undefined') {
     ui.files.value = '';
     ui.preview.textContent = '';
     ui.history.replaceChildren();
+    clearCustomerAdmin();
     ui.account.textContent = '';
     setMessage(ui.draftStatus, '', false);
     setMessage(ui.sendStatus, '', false);
@@ -227,7 +231,7 @@ if (typeof document !== 'undefined') {
       );
       return;
     }
-    activeKeyHex = session.draftKey;
+    clearCustomerAdmin();activeKeyHex=session.draftKey;activePrincipal={organizationId:session.organizationId,userId:session.userId};
     // Never expose a previous principal's in-memory form or history while the
     // current principal's scoped data is being restored.
     ui.sender.value = '';
@@ -272,7 +276,7 @@ if (typeof document !== 'undefined') {
   });
   $('admin-history').addEventListener('click',()=>void loadAdminHistory().catch(()=>setMessage(ui.adminStatus,'企業履歴を取得できません。',true)));
   $('admin-csv').addEventListener('click',async()=>{try{const response=await fetch('/api/audit-logs/export',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({...adminRange(),format:'csv'})});if(!response.ok)throw Error();const url=URL.createObjectURL(await response.blob()),link=document.createElement('a');link.href=url;link.download='secure-send-history.csv';link.click();URL.revokeObjectURL(url);setMessage(ui.adminStatus,'CSVを出力しました。',false);}catch{setMessage(ui.adminStatus,'CSVを出力できません。',true);}});
-  $('admin-sender-save').addEventListener('click',async()=>{try{const value=await api('/api/customer-admin/sender-permission',{method:'POST',body:JSON.stringify({targetUserId:$('admin-target-user').value,enabled:$('admin-can-send').checked,operationId:$('admin-operation').value,canonicalSha256:$('admin-hash').value})});setMessage(ui.adminStatus,'送信者権限: '+value.status,false);}catch{setMessage(ui.adminStatus,'送信者権限を変更できません。',true);}});
+  $('admin-sender-save').addEventListener('click',async()=>{try{if(!activePrincipal)throw Error();const targetUserId=$('admin-target-user').value.trim(),enabled=$('admin-can-send').checked,operationId=crypto.randomUUID(),payload={kind:'sender_permission',organizationId:activePrincipal.organizationId,actorUserId:activePrincipal.userId,targetUserId,enabled},canonicalSha256=await canonicalSha256(payload);$('admin-operation').value=operationId;$('admin-hash').value=canonicalSha256;const value=await api('/api/customer-admin/sender-permission',{method:'POST',body:JSON.stringify({targetUserId,enabled,operationId,canonicalSha256})});setMessage(ui.adminStatus,'送信者権限: '+value.status,false);}catch{setMessage(ui.adminStatus,'送信者権限を変更できません。',true);}});
   $('send-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!activeKeyHex) return unauthenticated('Googleでログインしてください。', false);
