@@ -2,7 +2,7 @@ import type {UsageSqlPool,UsageSqlClient} from './pgCommercialUsageStore';
 import {previewCommercialMonthlyPrice,COMMERCIAL_PRICE_RULES,type CommercialPriceVersionId} from '../domain/commercialPricing';
 import type {VerifiedIapGoogleIdentity} from '../lib/iapGoogleIdentity';
 import {canonicalSha256} from './commercialAdministration';
-export type StaffPermission='organizations:read'|'billing:preview'|'organizations:write'|'contracts:write'|'billing:finalize';
+export type StaffPermission='organizations:read'|'billing:preview'|'organizations:write'|'contracts:write'|'billing:finalize'|'dashboard:read'|'costs:write';
 async function authorize(client:UsageSqlClient,identity:VerifiedIapGoogleIdentity,required:StaffPermission):Promise<void>{const {rows}=await client.query(`SELECT commercial_staff_is_authorized($1,$2,$3) AS allowed`,[identity.issuer,identity.subject,required]);if(rows[0]?.allowed!==true)throw Error('STAFF_ACCESS_DENIED');}
 async function readTransaction<T>(pool:UsageSqlPool,work:(client:UsageSqlClient)=>Promise<T>):Promise<T>{const client=await pool.connect();try{await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await client.query("SET LOCAL statement_timeout='15s'");const result=await work(client);await client.query('COMMIT');return result;}catch(error){try{await client.query('ROLLBACK');}catch{}throw error;}finally{client.release();}}
 export class CommercialStaffRepository{constructor(private readonly pool:UsageSqlPool){}async authorize(identity:VerifiedIapGoogleIdentity,required:StaffPermission):Promise<void>{return readTransaction(this.pool,c=>authorize(c,identity,required));}}

@@ -11,7 +11,9 @@
 <body>
 <main>
   <h1>Secure Send staff management candidate</h1>
-  <p>Read-only candidate. Contract changes, billing finalization, and production use are not enabled.</p>
+  <p>Commercial administration candidate. IAP and database permissions are required.</p>
+  <section><h2>Management dashboard</h2><label>Month <input id="dashboard-month" type="month"></label><button id="dashboard-load" type="button">Load</button><div id="dashboard-cards" class="cards" aria-live="polite"></div><h3>Six month trend</h3><div class="table"><table><thead><tr><th>Month</th><th>Revenue</th><th>Cost</th><th>Profit</th><th>Status</th></tr></thead><tbody id="dashboard-trend"></tbody></table></div></section>
+  <section><h2>Monthly costs</h2><p>CSV preview and write require <code>costs:write</code>. Values remain unknown until an approved snapshot is committed.</p><textarea id="cost-csv" rows="6" maxlength="16384" placeholder="category,amountYen,note"></textarea><button id="cost-preview" type="button">Preview CSV</button><pre id="cost-preview-result"></pre></section>
   <section>
     <h2>Organizations</h2>
     <div class="table"><table><thead><tr><th>Organization</th><th>Status</th><th>Contract revision</th><th>Sender seats</th><th>Consumed bytes</th></tr></thead><tbody id="organizations"></tbody></table></div>

@@ -9,6 +9,7 @@ import { CommercialBillingService } from './services/commercialBilling';
 import { createCommercialStaffRouter } from './routes/commercialStaffRoutes';
 import { createCustomerAdministrationRouter, createStaffWriteRouter } from './routes/commercialAdministrationRoutes';
 import { AuthorizationDenied } from './domain/tenantAuthorization';
+import { CommercialDashboardService } from './services/commercialDashboard';
 
 export interface CommercialAdministrationCandidateOptions {
   staffReadPool: UsageSqlPool;
@@ -34,13 +35,15 @@ export function createCommercialAdministrationCandidateApp(options: CommercialAd
   const staffAdministration = new CommercialAdministrationService(options.staffWritePool, new PgCommercialUsageStore(options.staffWritePool, undefined, { lockTimeoutMs: 5_000, statementTimeoutMs: 15_000 }), usage);
   const customerAdministration = new CommercialAdministrationService(options.customerWritePool, new PgCommercialUsageStore(options.customerWritePool, undefined, { lockTimeoutMs: 5_000, statementTimeoutMs: 15_000 }), usage);
   const billing = new CommercialBillingService(options.staffWritePool);
+  const billingRead = new CommercialBillingService(options.staffReadPool);
+  const dashboard = new CommercialDashboardService(options.staffReadPool, options.staffWritePool, now);
   const attempts = new Map<string, { window: number; count: number }>();
   const rateLimit: RequestHandler = (req, res, next) => { const key = req.ip || 'unknown', window = Math.floor(now() / 60_000), old = attempts.get(key), value = old?.window === window ? old : { window, count: 0 }; value.count += 1; attempts.set(key, value); if (value.count > 120) { res.status(429).json({ error: 'RATE_LIMITED' }); return; } next(); };
   const app = express(); app.disable('x-powered-by');
   app.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); res.setHeader('Pragma', 'no-cache'); next(); });
   app.use(rateLimit); app.use(express.json({ limit: '16kb', strict: true }));
-  app.use('/api/staff', createCommercialStaffRouter(new CommercialStaffManagementService(options.staffReadPool), options.expectedIapAudience, options.expectedOrigin, options.verifyStaffAssertion));
-  app.use('/api/staff-write', createStaffWriteRouter(staffAdministration, billing, options.expectedIapAudience, options.expectedOrigin, options.verifyStaffAssertion, now));
+  app.use('/api/staff', createCommercialStaffRouter(new CommercialStaffManagementService(options.staffReadPool), options.expectedIapAudience, options.expectedOrigin, options.verifyStaffAssertion, dashboard));
+  app.use('/api/staff-write', createStaffWriteRouter(staffAdministration, billing, billingRead, options.expectedIapAudience, options.expectedOrigin, options.verifyStaffAssertion, now, dashboard));
   app.use('/api/customer-admin', options.customerAuthentication, createCustomerAdministrationRouter(customerAdministration, options.expectedOrigin));
   app.use((_req, res) => res.status(404).json({ error: 'NOT_FOUND' }));
   const errors: ErrorRequestHandler = (error, _req, res, _next) => {

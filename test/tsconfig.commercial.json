@@ -1,5 +1,5 @@
 {
-  "compilerOptions": { "target": "ES2022", "module": "commonjs", "strict": true, "noUncheckedIndexedAccess": true, "noEmit": true, "types": [] },
+  "compilerOptions": { "target": "ES2022", "module": "commonjs", "strict": true, "noUncheckedIndexedAccess": true, "noEmit": true, "types": [], "esModuleInterop": true },
   "files": [
     "../src/types/express.d.ts",
     "../src/domain/tenantAuthorization.ts",
@@ -17,9 +17,11 @@
     "../src/services/commercialStaffManagement.ts",
     "../src/services/commercialAdministration.ts",
     "../src/services/commercialBilling.ts",
+    "../src/services/commercialDashboard.ts",
     "../src/routes/commercialStaffRoutes.ts",
     "../src/routes/commercialAdministrationRoutes.ts",
     "../src/commercialStaff.ts",
-    "../src/commercialAdministrationCandidate.ts"
+    "../src/commercialAdministrationCandidate.ts",
+    "../src/commercial-admin-server.ts"
   ]
 }
