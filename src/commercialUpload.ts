@@ -24,10 +24,15 @@ import { hashDownloadToken, safeEqual } from './services/tokenService';
 import { createRateLimiter } from './middleware/rateLimit';
 import { assertCustomerAdmin, AuthorizationDenied } from './domain/tenantAuthorization';
 import { UsageError } from './domain/commercialUsage';
+import { CommercialManagementService } from './services/commercialManagement';
+import { createCommercialManagementRouter } from './routes/commercialManagementRoutes';
+import { CommercialAdministrationService } from './services/commercialAdministration';
+import { PgCommercialUsageStore } from './services/pgCommercialUsageStore';
+import { createCustomerAdministrationRouter } from './routes/commercialAdministrationRoutes';
 
 /** Opt-in composition of the existing server and OIDC protocol, not an additional auth service. */
 export function mountCommercialUpload(app: Express, pool: Pool, storage: StorageService,
-  audit: AuditLogRepo, config: Config, logger: pino.Logger): void {
+  audit: AuditLogRepo, config: Config, logger: pino.Logger, customerWritePool?: Pool): void {
   const origin = config.commercial?.origin, secret = config.sso.sessionSecret;
   if (!origin || new URL(origin).origin !== origin || !secret || secret.length < 32 ||
       (!config.sso.google && !config.sso.microsoft)) throw new Error('Commercial SSO/origin configuration required');
@@ -62,7 +67,7 @@ export function mountCommercialUpload(app: Express, pool: Pool, storage: Storage
     const draftKey=createHmac('sha256',secret).update(
       'secure-send:commercial-message:v1:'+p.organization.id+':'+p.user.id
     ).digest('hex');
-    res.json({organizationId:p.organization.id,role:p.membership.role,canSend:p.membership.canSend,
+    res.json({organizationId:p.organization.id,userId:p.user.id,role:p.membership.role,canSend:p.membership.canSend,
       draftKey});
   });
   const connection = (principal: SendPrincipal) =>
@@ -96,6 +101,9 @@ export function mountCommercialUpload(app: Express, pool: Pool, storage: Storage
         consumedBytes:view.period.consumedBytes,reservedBytes:view.period.reservedBytes,extraBytes:view.period.extraBytes,
         remainingBytes:view.remainingBytes,sendingRestricted:view.sendingRestricted});
   }));
+  app.use('/api/management',createRateLimiter({windowMs:60000,maxRequests:30}),
+    createCommercialManagementRouter(new CommercialManagementService(pool)));
+  if(customerWritePool){const customerUsage=commercialUsageRuntime(customerWritePool,gcs);app.use('/api/customer-admin',createRateLimiter({windowMs:60000,maxRequests:30}),createCustomerAdministrationRouter(new CommercialAdministrationService(customerWritePool,new PgCommercialUsageStore(customerWritePool),customerUsage),origin));}
   app.use('/api/audit-logs',createRateLimiter({windowMs:60000,maxRequests:10}),createHistoryExportRouter(
     new HistoryExportService(pool,config.commercial?.exportLimits ?? {maxDays:90,maxRows:10000,maxBytes:10*1024*1024})));
   // The legacy global audit query is never mounted in customer mode.

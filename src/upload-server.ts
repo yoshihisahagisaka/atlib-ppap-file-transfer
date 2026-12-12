@@ -16,6 +16,17 @@ import { createUploadRouter } from './routes/uploadRoutes';
 import { createTransferGroupRouter } from './routes/transferGroupRoutes';
 import { createAuditLogRouter } from './routes/auditLogRoutes';
 import { mountStagingIdentityObservation } from './routes/stagingIdentityObservationRoutes';
+import { Pool } from 'pg';
+
+async function customerAdminPool(): Promise<Pool|undefined> {
+  if (process.env.SECURE_SEND_CUSTOMER_ADMIN_ENABLED !== 'enabled') return undefined;
+  const database=process.env.SECURE_SEND_CUSTOMER_ADMIN_DB_NAME, user=process.env.SECURE_SEND_CUSTOMER_ADMIN_DB_USER,
+    host=process.env.SECURE_SEND_CUSTOMER_ADMIN_DB_HOST, password=process.env.SECURE_SEND_CUSTOMER_ADMIN_DB_PASSWORD,
+    port=Number(process.env.SECURE_SEND_CUSTOMER_ADMIN_DB_PORT??'5432'),max=Number(process.env.SECURE_SEND_CUSTOMER_ADMIN_DB_POOL_MAX??'3');
+  if(database!=='secure_send_staging'||user!=='commercial_customer_admin_writer'||!host||!password||port!==5432||!Number.isInteger(max)||max<1||max>3||(!host.startsWith('/cloudsql/')&&!/^[a-zA-Z0-9.-]+$/.test(host)))throw Error('CUSTOMER_ADMIN_DB_CONFIG_INVALID');
+  const pool=new Pool({host,port,database,user,password,max,connectionTimeoutMillis:5_000,idleTimeoutMillis:30_000,application_name:'secure-send-customer-admin'});
+  const client=await pool.connect();try{await client.query("SET statement_timeout='5s'");const result=await client.query('SELECT current_database() database,current_user role');if(result.rows.length!==1||result.rows[0]?.database!==database||result.rows[0]?.role!==user)throw Error('CUSTOMER_ADMIN_DB_IDENTITY_MISMATCH');}catch(error){client.release();await pool.end();throw error;}client.release();return pool;
+}
 
 async function main(): Promise<void> {
   const config = await loadConfig();
@@ -32,6 +43,7 @@ async function main(): Promise<void> {
   }
 
   const pool = createPool(config);
+  const customerWritePool = config.commercial ? await customerAdminPool() : undefined;
   const transferRepo = new TransferRepo(pool);
   const transferGroupRepo = new TransferGroupRepo(pool);
   const auditLogRepo = new AuditLogRepo(pool);
@@ -50,7 +62,7 @@ async function main(): Promise<void> {
   mountStagingIdentityObservation(app, config.stagingIdentityObservation);
 
   if (config.commercial) {
-    mountCommercialUpload(app,pool,storageService,auditLogRepo,config,logger);
+    mountCommercialUpload(app,pool,storageService,auditLogRepo,config,logger,customerWritePool);
   } else {
   app.use(createIapAuthMiddleware(config.iapAudiences, config.nodeEnv, logger));
   app.use('/api/transfers', createRateLimiter({ windowMs: 60 * 1000, maxRequests: 30 }));

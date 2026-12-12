@@ -63,7 +63,11 @@ export class CommercialUsageService {
   /** Only consumes an already approved external order snapshot. Does not accept orders or calculate invoices. */
   async applyAllowance(context: StaffContext, a: Allowance): Promise<void> {
     const actor = staff(context, 'allowance:apply'); validateAllowance(a, this.deps.now());
-    await this.store.transaction(a.organizationId, a.periodId, async tx => {
+    await this.store.transaction(a.organizationId, a.periodId, tx => this.applyAllowanceInTransaction(actor,a,tx));
+  }
+  /** Same rules without a nested BEGIN/COMMIT; caller must already hold the organization usage transaction. */
+  async applyAllowanceInTransaction(actor:string,a:Allowance,tx:UsageTransaction):Promise<void>{
+      identifier(actor);validateAllowance(a,this.deps.now());
       const id = `allowance:${a.sourceOrderId}:${a.sourceRevision}`;
       const oldEvent = await tx.event(id);
       if (oldEvent) { requireValue(same(oldEvent.data, a), 'IDEMPOTENCY_CONFLICT'); return; }
@@ -82,7 +86,6 @@ export class CommercialUsageService {
       await tx.appendEvent({ id, kind: 'allowance_applied', actor, at: this.deps.now(), data: { ...a } });
       await this.supersedeOldQuotaNotices(tx, p);
       await this.thresholds(tx, p);
-    });
   }
   async reserve(context: TenantContext, periodId: string, input: { requestId: string; groupId: string; transferId: string; bytes: number }): Promise<Reservation> {
     assertSender(context); identifier(input.requestId); identifier(periodId);
