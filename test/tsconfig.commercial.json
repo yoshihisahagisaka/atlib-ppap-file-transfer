@@ -9,6 +9,7 @@
     "../src/services/commercialIdentity.ts",
     "../src/services/commercialUsageStore.ts",
     "../src/services/commercialUsageService.ts",
+    "../src/services/commercialPaymentService.ts",
     "../src/services/pgCommercialUsageStore.ts",
     "../src/services/commercialGcs.ts",
     "../src/services/commercialUsageNotifications.ts",
