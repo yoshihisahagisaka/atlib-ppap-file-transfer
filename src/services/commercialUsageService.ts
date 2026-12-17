@@ -136,16 +136,23 @@ export class CommercialUsageService {
     });
   }
   async grantCapacity(context: StaffContext, org: string, periodId: string, input: { requestId: string; bytes: number; reason: string; externalReference: string }): Promise<void> {
-    const actor = staff(context, 'capacity:grant'); identifier(input.requestId); integer(input.bytes, 'EXTRA_BYTES', 1);
+    const actor = staff(context, 'capacity:grant');
+    this.validateCapacityGrant(input);
+    await this.store.transaction(org, periodId, tx => this.grantCapacityInTransaction(actor, input, tx));
+  }
+  private validateCapacityGrant(input: { requestId: string; bytes: number; reason: string; externalReference: string }): void {
+    identifier(input.requestId); integer(input.bytes, 'EXTRA_BYTES', 1);
     requireValue(typeof input.reason === 'string' && input.reason.trim().length > 0 && input.reason.length <= 1000 && typeof input.externalReference === 'string' && input.externalReference.trim().length > 0 && input.externalReference.length <= 200, 'GRANT_REASON_REQUIRED');
-    await this.store.transaction(org, periodId, async tx => {
-      const id = `grant:${input.requestId}`, old = await tx.event(id);
-      if (old) { requireValue(same(old.data, input), 'IDEMPOTENCY_CONFLICT'); return; }
-      const p = await this.period(tx); requireValue(this.deps.now() >= p.startsAt && this.deps.now() < p.endsAt, 'PERIOD_NOT_ACTIVE');
-      p.extraBytes = sum(p.extraBytes, input.bytes); limit(p); await tx.savePeriod(p);
-      await tx.appendEvent({ id, kind: 'extra_capacity_granted', actor, at: this.deps.now(), data: { ...input } });
-      await this.supersedeOldQuotaNotices(tx, p); await this.thresholds(tx, p);
-    });
+  }
+  /** Internal caller must already hold the same organization transaction and authorize the grant. */
+  async grantCapacityInTransaction(actor: string, input: { requestId: string; bytes: number; reason: string; externalReference: string }, tx: UsageTransaction): Promise<void> {
+    identifier(actor); this.validateCapacityGrant(input);
+    const id = `grant:${input.requestId}`, old = await tx.event(id);
+    if (old) { requireValue(same(old.data, input), 'IDEMPOTENCY_CONFLICT'); return; }
+    const p = await this.period(tx); requireValue(this.deps.now() >= p.startsAt && this.deps.now() < p.endsAt, 'PERIOD_NOT_ACTIVE');
+    p.extraBytes = sum(p.extraBytes, input.bytes); limit(p); await tx.savePeriod(p);
+    await tx.appendEvent({ id, kind: 'extra_capacity_granted', actor, at: this.deps.now(), data: { ...input } });
+    await this.supersedeOldQuotaNotices(tx, p); await this.thresholds(tx, p);
   }
   /** A reservation is released only after upload authorization has expired AND storage is empty. */
   async releaseExpired(context: StaffContext, org: string, periodId: string, id: string): Promise<boolean> {
