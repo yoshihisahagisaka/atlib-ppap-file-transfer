@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+stop(){ echo "STOP:$1" >&2; exit 2; }
+[[ "$(hostname -s)" == "atlib-test-runner" ]] || stop WRONG_HOST
+[[ "$(git hash-object scripts/validation/secure-send-vm-commercial-admin-phase4a-test.sh)" == c6ef763b400dc999b95eaf6dc57a947b33363fbe ]] || stop BASE_RUNNER_CHANGED
+[[ "$(git hash-object docs/commercial-admin-dashboard-costs.phase4c.draft.sql)" == aceb2545ed5a2597c0cbe4b4206e08f56eeaf26d ]] || stop BASE_014_CHANGED
+[[ "$(git hash-object scripts/validation/secure-send-vm-commercial-payment-phase5b-test.sh)" == f503132d871eb7570aef2207e676eecaf54eb2a3 ]] || stop BASE_5B_RUNNER_CHANGED
+[[ "$(git hash-object --no-filters scripts/validation/secure-send-vm-commercial-payment-phase5c-test.sh)" == a11b9dd5d7497db5659c48c56121298b5b0bc8ae ]] || stop BASE_5C_RUNNER_CHANGED
+[[ "$(sudo -n docker image inspect node:24-bookworm --format '{{.Id}}')" == sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623 ]] || stop NODE_IMAGE_MISMATCH
+# Approved Phase4A/4C: bootstrap exclusively in disposable local PG17, 001..013.
+# Preserve pinned image, no pull, no Cloud SQL, no new VM.
+source <(sed -n '1,47p' scripts/validation/secure-send-vm-commercial-admin-phase4a-test.sh)
+# Do not run Phase4C fixture again; reuse its exact 014 migration wrapper.
+wrapper="$bundle/014_commercial_admin_dashboard_costs.sql"
+{
+  echo 'BEGIN;'
+  echo "SET LOCAL lock_timeout='5s';SET LOCAL statement_timeout='60s';"
+  cat docs/commercial-admin-dashboard-costs.phase4c.draft.sql
+  echo "INSERT INTO schema_migrations(filename)VALUES('014_commercial_admin_dashboard_costs.sql');"
+  echo 'COMMIT;'
+} > "$wrapper"
+sudo -n docker exec "$postgres" psql -X -q -v ON_ERROR_STOP=1 -U send_migrator -d secure_send_staging -f /mnt/014_commercial_admin_dashboard_costs.sql
+[[ "$(sudo -n docker exec "$postgres" psql -X -Atq -U send_migrator -d secure_send_staging -c 'SELECT count(*) FROM schema_migrations')" == 13 ]] || stop PHASE4C_LEDGER_MISMATCH
+# Candidate only, isolated container. It must never be placed in shared migrations/.
+[[ "$postgres" == ss-phase4a-pg-* && "$bundle" == "$PRIVATE_ROOT"/phase4a-* ]] || stop BAD_FIXTURE_TARGET
+sudo -n docker exec -i "$postgres" psql -X -q -v ON_ERROR_STOP=1 -U send_bootstrap -d secure_send_staging -f - < docs/commercial-payment-role.phase5b.draft.sql
+[[ "$(sudo -n docker exec "$postgres" psql -X -Atq -U send_bootstrap -d secure_send_staging -c "SELECT rolcanlogin FROM pg_roles WHERE rolname='commercial_payment_writer'")" == f ]] || stop PAYMENT_ROLE_NOT_NOLOGIN
+wrapper="$bundle/015_commercial_prepaid_payment_isolated_candidate.sql"
+{
+  echo 'BEGIN;'
+  echo "SET LOCAL lock_timeout='5s';SET LOCAL statement_timeout='60s';"
+  cat docs/commercial-prepaid-payment.phase5b.draft.sql
+  cat docs/commercial-payment-acl.phase5b.draft.sql
+  echo "INSERT INTO schema_migrations(filename)VALUES('015_commercial_prepaid_payment_isolated_candidate.sql');"
+  echo 'COMMIT;'
+} > "$wrapper"
+sudo -n docker exec "$postgres" psql -X -q -v ON_ERROR_STOP=1 -U send_migrator -d secure_send_staging -f /mnt/015_commercial_prepaid_payment_isolated_candidate.sql
+# Scope is still the disposable PG17 fixture created by the unchanged Phase4A prefix.
+sudo -n docker exec "$postgres" psql -X -q -v ON_ERROR_STOP=1 -U send_bootstrap -d secure_send_staging -c 'CREATE ROLE commercial_payment_connector NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;'
+wrapper="$bundle/phase5c_connector_isolated_candidate.sql"
+{
+  echo 'BEGIN;'
+  echo "SET LOCAL lock_timeout='5s';SET LOCAL statement_timeout='60s';"
+  cat docs/commercial-subscpay-attempt.phase5c.draft.sql
+  echo 'COMMIT;'
+} > "$wrapper"
+sudo -n docker exec "$postgres" psql -X -q -v ON_ERROR_STOP=1 -U send_migrator -d secure_send_staging -f /mnt/phase5c_connector_isolated_candidate.sql
+
+wrapper="$bundle/phase5d_signup_isolated_candidate.sql"
+{
+ echo 'BEGIN;'
+ echo "SET LOCAL lock_timeout='5s';SET LOCAL statement_timeout='60s';"
+ cat docs/commercial-signup.phase5d.draft.sql
+ echo 'COMMIT;'
+} > "$wrapper"
+sudo -n docker exec "$postgres" psql -X -q -v ON_ERROR_STOP=1 -U send_migrator -d secure_send_staging -f /mnt/phase5d_signup_isolated_candidate.sql
+sudo -n docker exec "$postgres" psql -X -q -v ON_ERROR_STOP=1 -U send_bootstrap -d secure_send_staging -c 'GRANT CONNECT ON DATABASE secure_send_staging TO commercial_payment_writer,commercial_payment_connector; ALTER ROLE commercial_payment_writer LOGIN; ALTER ROLE commercial_payment_connector LOGIN;'
+sudo -n docker run --rm --pull never --network "$network" --user "$(id -u):$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$PWD:/workspace:ro" -w /tmp \
+  -e SECURE_SEND_ADMIN_PG_URL="postgres://send_migrator@${postgres}:5432/secure_send_staging" \
+  -e SECURE_SEND_PAYMENT_PG_URL="postgres://commercial_payment_writer@${postgres}:5432/secure_send_staging" \
+  -e SECURE_SEND_CONNECTOR_PG_URL="postgres://commercial_payment_connector@${postgres}:5432/secure_send_staging" \
+  -e SECURE_SEND_CUSTOMER_WRITE_PG_URL="postgres://commercial_customer_admin_writer@${postgres}:5432/secure_send_staging" \
+  -e SECURE_SEND_STAFF_WRITE_PG_URL="postgres://commercial_staff_writer@${postgres}:5432/secure_send_staging" \
+  "$NODE_IMAGE" bash -euc 'mkdir /tmp/work;cp -a /workspace/. /tmp/work/;cd /tmp/work;[[ "$(node -p "process.versions.node.split(\".\")[0]")" == 24 ]];npm ci --ignore-scripts >/dev/null;npm run typecheck:commercial;./node_modules/.bin/tsc -p test/tsconfig.signup.phase5d.json;npm run build;node --experimental-transform-types --test test/commercialSignupCandidate.test.cjs test/commercialSignupCandidate.postgres.test.cjs'
+sudo -n docker exec "$postgres" psql -X -q -v ON_ERROR_STOP=1 -U send_bootstrap -d secure_send_staging -c 'ALTER ROLE commercial_payment_writer NOLOGIN; ALTER ROLE commercial_payment_connector NOLOGIN; REVOKE CONNECT ON DATABASE secure_send_staging FROM commercial_payment_writer,commercial_payment_connector;'
+[[ "$(sudo -n docker exec "$postgres" psql -X -Atq -U send_bootstrap -d secure_send_staging -c "SELECT count(*) FROM pg_roles WHERE rolname IN('commercial_payment_writer','commercial_payment_connector') AND NOT rolcanlogin")" == 2 ]] || stop LOGIN_REMAINS
+[[ "$(sudo -n docker exec "$postgres" psql -X -Atq -U send_migrator -d secure_send_staging -c 'SELECT count(*) FROM schema_migrations')" == 14 ]] || stop LEDGER_CHANGED
+echo '{"status":"PASS","postgres":17,"node":24,"ledger":14,"paymentRolesNoLogin":true,"scope":"isolated Phase5D delta only","cleanup":"inherited trap"}'

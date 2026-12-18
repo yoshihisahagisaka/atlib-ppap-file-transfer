@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.commercial.json",
+  "files": [
+    "../src/types/express.d.ts",
+    "../src/services/commercialSignupCandidate.ts",
+    "../src/routes/commercialSignupCandidateRoutes.ts"
+  ]
+}
