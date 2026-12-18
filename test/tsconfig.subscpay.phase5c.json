@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.commercial.json",
+  "files": [
+    "../src/lib/subscPayCommercialProtocol.ts",
+    "../src/services/subscPayCommercialAdapter.ts"
+  ]
+}
