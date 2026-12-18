@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Secure Send | ご契約申込み</title><link rel="stylesheet" href="signup.css"></head>
+<body><main><header><h1>Secure Send</h1><p>ご契約申込み</p></header>
+<section aria-label="契約内容"><h2>契約内容</h2><dl id="details"></dl><p>初回決済の確認後に契約が開始します。以降は毎月の契約応当日に課金されます。</p></section>
+<section><h2>ご利用条件</h2><pre id="terms"></pre><label><input type="checkbox" id="agree" disabled> 内容を確認し、同意します。</label><button id="accept" disabled type="button">同意して進む</button></section>
+<section><h2>クレジットカード決済</h2><form id="mainform" autocomplete="off"><input type="hidden" id="tkn" value=""><button type="button" id="open" disabled>カード情報を入力する</button></form><p>カード情報は決済事業者の画面で入力します。</p><p id="status" role="status" aria-live="polite">契約情報を確認しています。</p></section>
+</main><script defer src="bridge.js"></script><script defer src="signup.js"></script></body></html>
