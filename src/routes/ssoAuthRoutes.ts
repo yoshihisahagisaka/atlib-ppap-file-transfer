@@ -1,4 +1,5 @@
 import { Router, type Response } from 'express';
+import { invitationTokenHash } from '../services/commercialInvitationCandidate';
 import type { VerifiedIdentity } from '../services/commercialIdentity';
 import type pino from 'pino';
 import type { OidcProvider } from '../lib/oidcProvider';
@@ -30,31 +31,52 @@ export function createSsoAuthRouter(
   sessionSecret: string,
   nodeEnv: string,
   logger: pino.Logger,
-  commercial?: { complete(identity: VerifiedIdentity, res: Response): Promise<void> },
+  commercial?: { complete(identity: VerifiedIdentity, res: Response): Promise<void>;
+    invitation?: { origin: string; complete(identity: VerifiedIdentity, inviteHash: string, res: Response): Promise<void> } },
 ) {
   const router = Router();
   const secureCookies = nodeEnv === 'production';
 
-  router.get('/login', async (_req, res) => {
+  async function begin(res: Response, invitationHash?: string): Promise<string> {
     const state = generateOpaqueValue();
     const nonce = generateOpaqueValue();
     const codeVerifier = generateCodeVerifier();
     const codeChallenge = codeChallengeFromVerifier(codeVerifier);
 
-    const statePayload: SsoStateCookiePayload = { state, nonce, codeVerifier, provider, issuedAt: Date.now() };
+    const statePayload: SsoStateCookiePayload = { state, nonce, codeVerifier, provider, issuedAt: Date.now(), ...(invitationHash ? {invitationHash} : {}) };
     setCookie(res, SSO_STATE_COOKIE, signValue(sessionSecret, statePayload), {
       maxAgeSeconds: SSO_STATE_TTL_SECONDS,
       secure: secureCookies,
     });
 
+    return oidc.buildAuthorizationUrl({ state, nonce, codeChallenge });
+  }
+
+  router.get('/login', async (_req, res) => {
     try {
-      const url = await oidc.buildAuthorizationUrl({ state, nonce, codeChallenge });
-      res.redirect(url);
+      res.redirect(await begin(res));
     } catch (err) {
       logger.error({ err, provider }, 'Failed to build OIDC authorization URL');
       res.status(500).send('SSO configuration error. Check server logs.');
     }
   });
+  // Feature is absent unless explicitly supplied by the isolated integration.
+  // No query string for the invitation secret. GET/link scanners cannot accept it.
+  if (commercial?.invitation) {
+    const invitation = commercial.invitation;
+    router.post('/invitation-login', async (req, res) => {
+      res.setHeader('Cache-Control','no-store');
+      if (req.get('origin')!==invitation.origin || (req.get('sec-fetch-site')!==undefined && req.get('sec-fetch-site')!=='same-origin')) {
+        res.status(403).json({error:'ORIGIN_DENIED'}); return;
+      }
+      const body: unknown = req.body;
+      if (!body || typeof body!=='object' || Array.isArray(body) || Object.keys(body).length!==1 || !('token' in body) || typeof body.token!=='string') {
+        res.status(400).json({error:'INVALID_INVITATION'}); return;
+      }
+      try { res.json({authorizationUrl:await begin(res,invitationTokenHash(body.token))}); }
+      catch { clearCookie(res,SSO_STATE_COOKIE); res.status(400).json({error:'INVITATION_LOGIN_FAILED'}); }
+    });
+  }
 
   router.get('/callback', async (req, res) => {
     const rawState = parseCookies(req)[SSO_STATE_COOKIE];
@@ -76,13 +98,21 @@ export function createSsoAuthRouter(
     const code = typeof req.query.code === 'string' ? req.query.code : undefined;
     if (!code) {
       const errorParam = typeof req.query.error === 'string' ? req.query.error : 'unknown_error';
-      res.status(400).send(`ログインが完了しませんでした(${errorParam})。`);
+      if (commercial) res.status(400).type('text/plain').send('ログインが完了しませんでした。');
+      else res.status(400).send(`ログインが完了しませんでした(${errorParam})。`);
       return;
     }
 
     try {
       const { idToken } = await oidc.exchangeCode(code, stateCookie.codeVerifier);
-      const identity = await oidc.verifyIdToken(idToken, stateCookie.nonce);
+      // Existing non-invitation logins retain their verified-token semantics.
+      // Google invite additionally requires its explicit verified email claim.
+      const inviteHash = stateCookie.invitationHash;
+      if (inviteHash!==undefined && (!commercial?.invitation || !/^[0-9a-f]{64}$/.test(inviteHash))) throw Error('INVITATION_STATE_INVALID');
+      const identity = inviteHash!==undefined && provider==='google'
+        ? await oidc.verifyIdToken(idToken, stateCookie.nonce, true)
+        : await oidc.verifyIdToken(idToken, stateCookie.nonce);
+      if (inviteHash!==undefined) { await commercial!.invitation!.complete(identity, inviteHash, res); return; }
       if (commercial) { await commercial.complete(identity, res); return; }
       const { email } = identity;
       if (!repo) throw new Error('Provisioning repository missing');

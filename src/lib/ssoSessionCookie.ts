@@ -10,6 +10,7 @@ export const SSO_SESSION_TTL_SECONDS = 60 * 60;
 
 export interface SsoStateCookiePayload {
   issuedAt?: number;
+  invitationHash?: string; // Signed, HttpOnly state; only explicit invitation login sets it.
   state: string;
   nonce: string;
   codeVerifier: string;
