@@ -152,6 +152,26 @@ export class Mailer {
     return {acceptedCount:accepted.size};
   }
 
+  /** Invitation only; use the existing SMTP transport and explicit recipient acceptance.
+      Do not log the URL or provider failure body. */
+  async sendCommercialInvitation(to: string, inviteUrl: string, expiresAt: Date): Promise<void> {
+    const url = new URL(inviteUrl);
+    if (!this.commercialMode || url.protocol !== 'https:' || url.pathname !== '/invite/' || url.search ||
+        !/^#token=[A-Za-z0-9_-]{43}$/.test(url.hash) || url.username || url.password ||
+        !Number.isFinite(expiresAt.getTime())) throw new Error('INVALID_COMMERCIAL_INVITATION');
+    const info = await this.transporter.sendMail({
+      from: this.fromHeader, to,
+      subject: '【Secure Send】利用者招待のお知らせ',
+      text: 'Secure Sendの企業管理者から利用者として招待されました。\n\n' +
+        '以下のリンクから招待されたメールアドレスのアカウントでログインしてください。\n' +
+        url.toString() + '\n\n' +
+        '有効期限：' + expiresAt.toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'}) + '\n' +
+        '招待URLを第三者に共有しないでください。お心当たりがない場合は、このメールを削除してください。\n\n' +
+        'Secure Send\n提供：atLIB株式会社',
+    });
+    acceptedRecipientCount(info,[to]);
+  }
+
   async sendOtpCode(to: string, code: string, filename: string): Promise<void> {
     const commercialText =
       `ファイルのダウンロードに必要な確認コードをお知らせします。\n\n` +

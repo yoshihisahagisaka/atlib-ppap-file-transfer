@@ -1,0 +1,94 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict'),pg=require('pg'),crypto=require('node:crypto');
+const {CommercialInvitationCandidate,invitationTokenHash}=require('../dist/services/commercialInvitationCandidate');
+const {StaffSignupCandidate}=require('../dist/services/commercialSignupCandidate');
+const {CommercialPaymentService}=require('../dist/services/commercialPaymentService');
+const {CommercialUsageService}=require('../dist/services/commercialUsageService');
+const {PgCommercialUsageStore}=require('../dist/services/pgCommercialUsageStore');
+const {COMMERCIAL_PRICE_RULES}=require('../dist/domain/commercialPricing');
+const {contractLocalDate,contractAnniversaryAt}=require('../dist/domain/commercialContractPeriod');
+const {CommercialIdentityRepository}=require('../dist/services/commercialIdentity');
+const {AuthorizationDenied}=require('../dist/domain/tenantAuthorization');
+const org='10000000-0000-4000-8000-000000000070',adminUser='20000000-0000-4000-8000-000000000070',other='10000000-0000-4000-8000-000000000071',otherUser='20000000-0000-4000-8000-000000000071';
+const issuer='https://accounts.google.com',subject='70707070707070707070',email='invite-admin@example.invalid',staffSubject='99990000999900009999',msIssuer='https://login.microsoftonline.com/30000000-0000-4000-8000-000000000070/v2.0';
+const plan={id:'p5e-inv-fixture',version:'v1',bytesPerContractedSender:5000000000,maxFileBytes:200000000,warningPercent:80,reservationTtlMs:900000,retentionDays:7,downloadWindowMs:3600000,downloadAlertBytes:5000000000,countingMode:'received_bytes'};
+const terms='Synthetic fixture terms only',termsHash=crypto.createHash('sha256').update(terms).digest('hex');
+test('isolated PG17 invitation: single-use, verified identity, rotate/revoke/expire, scope, seat cap and ACL',async()=>{
+ const urls={admin:process.env.SECURE_SEND_ADMIN_PG_URL,read:process.env.SECURE_SEND_RUNTIME_PG_URL,customer:process.env.SECURE_SEND_CUSTOMER_WRITE_PG_URL,staff:process.env.SECURE_SEND_STAFF_WRITE_PG_URL,payment:process.env.SECURE_SEND_PAYMENT_PG_URL};
+ const roles={admin:'send_migrator',read:'send_runtime',customer:'commercial_customer_admin_writer',staff:'commercial_staff_writer',payment:'commercial_payment_writer'};
+ const hosts=new Set();for(const [k,url] of Object.entries(urls)){assert.ok(url);const u=new URL(url);assert.match(u.hostname,/^ss-phase4a-pg-/);assert.equal(u.pathname,'/secure_send_staging');assert.equal(u.port,'5432');assert.equal(u.password,'');assert.equal(u.username,roles[k]);hosts.add(u.hostname);}assert.equal(hosts.size,1);
+ const pools=Object.fromEntries(Object.entries(urls).map(([k,u])=>[k,new pg.Pool({connectionString:u,max:4})]));const {admin,read,customer,staff,payment}=pools,q=(sql,args)=>admin.query(sql,args);
+ const sent=[];const service=new CommercialInvitationCandidate(read,customer,{sendCommercialInvitation:async(to,url,expiresAt)=>{sent.push({to,url,expiresAt});}},'https://fixture.invalid');
+ const denied=p=>assert.rejects(p,AuthorizationDenied),acl=p=>assert.rejects(p,e=>e.code==='42501');
+ const lastToken=()=>new URL(sent.at(-1).url).hash.slice('#token='.length),lastHash=()=>invitationTokenHash(lastToken());
+ const newId=()=>crypto.randomUUID();
+ const make=(email,role='member',sender=false)=>({operationId:newId(),email,role,sender});
+ const ident=(email,subject,iss=issuer)=>({issuer:iss,subject,email});
+ try{
+ for(const [k,p] of Object.entries(pools)){assert.deepEqual((await p.query("SELECT current_user AS u,current_setting('server_version_num')::int/10000 AS v")).rows,[{u:roles[k],v:17}]);}
+ // Reuse the previously verified commercial signup/paid entitlement writer to seed a paid 1-seat tenant.
+ // No prior test suite or provider interaction.
+ await q("INSERT INTO staff_principals(issuer,subject,status) VALUES($1,$2,'active')",[issuer,staffSubject]);
+ for(const p of ['organizations:write','contracts:write'])await q('INSERT INTO staff_principal_permissions(issuer,subject,permission) VALUES($1,$2,$3)',[issuer,staffSubject,p]);
+ await q('INSERT INTO plan_versions(plan_id,version,sender_limit) VALUES($1,$2,1)',[plan.id,plan.version]);
+ await q("INSERT INTO commercial_technical_policy_versions(plan_id,version,policy,policy_sha256,approval_reference,effective_from) VALUES($1,$2,$3::jsonb,encode(sha256(convert_to($3::jsonb::text,'UTF8')),'hex'),'phase5e-invite-policy',(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Tokyo')::date)",[plan.id,plan.version,plan]);
+ await q("INSERT INTO commercial_price_versions(price_version_id,channel,currency,tax_treatment,approved_reference,approved_at,effective_from,rules,rules_sha256) VALUES('issue-13-general-v1','general','JPY','tax_exclusive','issue-13',now(),(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Tokyo')::date,$1::jsonb,encode(sha256(convert_to($1::jsonb::text,'UTF8')),'hex'))",[COMMERCIAL_PRICE_RULES['issue-13-general-v1']]);
+ const cmd={operationId:'p5e-inv-reg',identityApprovalReference:'p5e-inv-identity',paymentApprovalReference:'p5e-inv-pay',organizationId:org,companyName:'Synthetic invitation tenant',userId:adminUser,subject,email,priceVersionId:'issue-13-general-v1',seats:1,planId:plan.id,planVersion:plan.version,taxYen:180,expiresAt:Date.now()+300000,termsVersion:'fixture-v1',termsText:terms,termsSha256:termsHash};
+ await q("INSERT INTO commercial_identity_approval_evidence(approval_reference,organization_id,operation_id,user_id,issuer,subject,email,state,approved_at) VALUES($1,$2,$3,$4,$5,$6,$7,'approved',now())",[cmd.identityApprovalReference,org,cmd.operationId,adminUser,issuer,subject,email]);
+ const issued=await new StaffSignupCandidate(staff,'123456').enroll({issuer,subject:staffSubject},cmd);
+ const repo=new CommercialIdentityRepository(read),principal=await repo.resolve(ident(email,subject));
+ const order=(await q('SELECT expected_order FROM commercial_payment_orders WHERE order_id=$1',[issued.orderId])).rows[0].expected_order;
+ assert.equal((await customer.query('SELECT commercial_signup_accept($1,$2,$3,$4) AS ok',[org,adminUser,issued.orderId,termsHash])).rows[0].ok,true);
+ const usage=new CommercialUsageService(new PgCommercialUsageStore(payment),{now:Date.now,newId:()=> 'fixture',transfer:async()=>null,metadata:async()=>null,deleteGeneration:async()=>{throw Error('no GCS');},uploadClosed:async()=>false});
+ const capturedAt=Date.now();
+ await new CommercialPaymentService(payment,usage).applyVerifiedCapture(org,issued.orderId,{provider:'subsc-pay',environment:'test',merchantId:'123456',currency:'JPY',subtotalYen:1800,taxYen:180,totalYen:1980,cod:order.cod,gid:'p5e-invite-fixture-gid',recurringId:'p5e-invite-fixture-recurring',status:'captured',cancelled:false,capturedAt,verifiedAt:capturedAt,confirmedInitialEndsAt:contractAnniversaryAt(contractLocalDate(capturedAt),1)});
+ await q("INSERT INTO organizations(id,name,status) VALUES($1,'Other fixture','active')",[other]);
+ await q("INSERT INTO users(id,status) VALUES($1,'active')",[otherUser]);
+ await q("INSERT INTO memberships(organization_id,user_id,role,status,can_send) VALUES($1,$2,'admin','active',false)",[other,otherUser]);
+ const outsider={...principal,organization:{id:other,status:'active'},user:{id:otherUser,status:'active'},membership:{...principal.membership,organizationId:other,userId:otherUser}};
+ const a=make('sender@example.invalid','member',true);
+ assert.deepEqual(await service.issue(principal,a),{status:'SMTP_ACCEPTED',invitationId:a.operationId});
+ const raw=lastToken(),h=lastHash();assert.equal(sent.length,1);
+ assert.deepEqual(await service.issue(principal,a),{status:'ALREADY_CREATED',invitationId:a.operationId});assert.equal(sent.length,1);
+ assert.equal((await q('SELECT token_sha256,expires_at-created_at AS ttl FROM commercial_customer_invitations WHERE invitation_id=$1',[a.operationId])).rows[0].token_sha256,h);
+ assert.equal((await q("SELECT extract(epoch FROM expires_at-created_at)::int n FROM commercial_customer_invitations WHERE invitation_id=$1",[a.operationId])).rows[0].n,604800);
+ assert.deepEqual(await service.list(outsider,0,50),{invitations:[],nextOffset:null});
+ const view=await service.list(principal,0,50);assert.equal(view.invitations[0].state,'pending');assert.doesNotMatch(JSON.stringify(view),new RegExp(raw+'|'+h));
+ await denied(service.revoke(outsider,{invitationId:a.operationId,operationId:newId()}));
+ await denied(service.acceptVerifiedOidc(h,ident('wrong@example.invalid','wrong-subject')));
+ const first=await service.acceptVerifiedOidc(h,ident(a.email,'fixture-sender'));
+ assert.equal(first.senderGranted,true);
+ const firstP=await repo.resolve(ident(a.email,'fixture-sender'));assert.equal(firstP.membership.canSend,true);assert.equal(firstP.membership.role,'member');
+ await denied(service.acceptVerifiedOidc(h,ident(a.email,'fixture-sender')));
+ const b=make('second@example.invalid','admin',true);await service.issue(principal,b);
+ const second=await service.acceptVerifiedOidc(lastHash(),ident(b.email,'ms-subject',msIssuer));
+ assert.equal(second.senderGranted,false);
+ const secondP=await repo.resolve(ident(b.email,'ms-subject',msIssuer));assert.equal(secondP.membership.role,'admin');assert.equal(secondP.membership.canSend,false);
+ const c=make('rotate@example.invalid');await service.issue(principal,c);const old=lastHash();
+ const rot=newId();assert.equal((await service.resend(principal,{invitationId:c.operationId,operationId:rot})).status,'SMTP_ACCEPTED');const fresh=lastHash();assert.notEqual(old,fresh);
+ await denied(service.acceptVerifiedOidc(old,ident(c.email,'rotate-subject')));
+ assert.equal((await service.acceptVerifiedOidc(fresh,ident(c.email,'rotate-subject'))).senderGranted,false);
+ const d=make('revoke@example.invalid');await service.issue(principal,d);const revoked=lastHash(),revoke={invitationId:d.operationId,operationId:newId()};
+ assert.deepEqual(await service.revoke(principal,revoke),{status:'REVOKED'});assert.deepEqual(await service.revoke(principal,revoke),{status:'ALREADY_REVOKED'});
+ await denied(service.acceptVerifiedOidc(revoked,ident(d.email,'revoked-subject')));
+ const expired=invitationTokenHash(crypto.randomBytes(32).toString('base64url'));
+ await q("INSERT INTO commercial_customer_invitations(invitation_id,organization_id,invited_by,email,requested_role,requested_sender,token_sha256,created_at,expires_at) VALUES($1,$2,$3,'expired@example.invalid','member',false,$4,clock_timestamp()-interval '9 days',clock_timestamp()-interval '3 days')",[newId(),org,adminUser,expired]);
+ await denied(service.acceptVerifiedOidc(expired,ident('expired@example.invalid','expired-subject')));
+ // Concurrent clicks cannot create two users. A provider subject cannot be reassigned.
+ const e=make('race@example.invalid');await service.issue(principal,e);const raceHash=lastHash();
+ const race=await Promise.allSettled([service.acceptVerifiedOidc(raceHash,ident(e.email,'race-subject')),service.acceptVerifiedOidc(raceHash,ident(e.email,'race-subject'))]);
+ assert.equal(race.filter(x=>x.status==='fulfilled').length,1);assert.ok(race.filter(x=>x.status==='rejected').every(x=>x.reason instanceof AuthorizationDenied));
+ const f=make('conflict@example.invalid');await service.issue(principal,f);await denied(service.acceptVerifiedOidc(lastHash(),ident(f.email,'fixture-sender')));
+ const g=make('inactive@example.invalid');await service.issue(outsider,g);const inactive=lastHash();
+ await q("UPDATE organizations SET status='suspended' WHERE id=$1",[other]);await denied(service.acceptVerifiedOidc(inactive,ident(g.email,'inactive-subject')));
+ // No direct token/table privileges or alternate public accept. Audit entries never contain secrets.
+ for(const pool of [read,customer,staff,payment])await acl(pool.query('SELECT * FROM commercial_customer_invitations LIMIT 0'));
+ await acl(read.query('SELECT commercial_customer_invite_accept($1,$2,$3,$4,$5,$6)',[h,issuer,'x',a.email,newId(),newId()]));
+ await acl(customer.query("UPDATE memberships SET role='admin' WHERE false"));
+ const rows=(await q("SELECT detail FROM audit_logs WHERE event LIKE 'commercial_invitation_%' AND detail->>'organizationId'=$1",[org])).rows;
+ assert.ok(rows.length>=10);assert.doesNotMatch(JSON.stringify(rows),new RegExp(raw+'|'+h));
+ assert.equal((await q('SELECT count(*)::int n FROM memberships WHERE organization_id=$1 AND can_send',[org])).rows[0].n,1);
+ assert.equal((await q('SELECT count(*)::int n FROM commercial_payment_captures WHERE organization_id=$1',[org])).rows[0].n,1);
+ assert.equal((await q('SELECT count(*)::int n FROM schema_migrations')).rows[0].n,14);
+ }finally{await Promise.all(Object.values(pools).map(p=>p.end()));}
+});

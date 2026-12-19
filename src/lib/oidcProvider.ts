@@ -83,7 +83,7 @@ export class OidcProvider {
    * IDトークンを検証し、本人のメールアドレスを返す。emailクレームが無い/未検証の場合は
    * 例外を投げる(このスパイクではMicrosoft Graph /meへのフォールバックは行わない、スコープ外)。
    */
-  async verifyIdToken(idToken: string, expectedNonce: string): Promise<{ email: string; issuer: string; subject: string }> {
+  async verifyIdToken(idToken: string, expectedNonce: string, requireVerifiedEmail = false): Promise<{ email: string; issuer: string; subject: string }> {
     const { doc, jwks } = await this.discover();
     const { payload } = await jwtVerify(idToken, jwks, {
       issuer: doc.issuer,
@@ -95,7 +95,7 @@ export class OidcProvider {
     if (payload.nonce !== expectedNonce) {
       throw new Error('OIDC id_token nonce mismatch');
     }
-    if (payload.email_verified === false) {
+    if (payload.email_verified === false || (requireVerifiedEmail && payload.email_verified !== true)) {
       throw new Error('Identity provider reports email as unverified');
     }
     const email = typeof payload.email === 'string' ? payload.email : undefined;

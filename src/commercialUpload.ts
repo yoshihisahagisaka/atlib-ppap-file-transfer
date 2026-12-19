@@ -29,10 +29,13 @@ import { createCommercialManagementRouter } from './routes/commercialManagementR
 import { CommercialAdministrationService } from './services/commercialAdministration';
 import { PgCommercialUsageStore } from './services/pgCommercialUsageStore';
 import { createCustomerAdministrationRouter } from './routes/commercialAdministrationRoutes';
+import { CommercialInvitationCandidate } from './services/commercialInvitationCandidate';
+import { Mailer } from './services/mailer';
+import { invitationSsoHooks, mountCommercialInvitationLanding, mountCommercialInvitationAdmin } from './commercialInvitationCandidate';
 
 /** Opt-in composition of the existing server and OIDC protocol, not an additional auth service. */
 export function mountCommercialUpload(app: Express, pool: Pool, storage: StorageService,
-  audit: AuditLogRepo, config: Config, logger: pino.Logger, customerWritePool?: Pool): void {
+  audit: AuditLogRepo, config: Config, logger: pino.Logger, customerWritePool?: Pool, enableInvitationCandidate = false): void {
   const origin = config.commercial?.origin, secret = config.sso.sessionSecret;
   if (!origin || new URL(origin).origin !== origin || !secret || secret.length < 32 ||
       (!config.sso.google && !config.sso.microsoft)) throw new Error('Commercial SSO/origin configuration required');
@@ -42,6 +45,11 @@ export function mountCommercialUpload(app: Express, pool: Pool, storage: Storage
   }
   const identities = new CommercialIdentityRepository(pool), gcs = storage.commercial();
   const usage = commercialUsageRuntime(pool,gcs);
+  // Explicit integration only; existing upload-server call continues with false.
+  if(enableInvitationCandidate && !customerWritePool)throw Error('INVITATION_WRITE_POOL_REQUIRED');
+  const invitation=enableInvitationCandidate ? new CommercialInvitationCandidate(pool,customerWritePool!,new Mailer(config.smtp,true),origin) : null;
+  const invitationHooks=invitation ? invitationSsoHooks(invitation,identities,origin,secret,config.nodeEnv) : undefined;
+  if(invitation)mountCommercialInvitationLanding(app,(['google','microsoft'] as const).filter(provider=>!!config.sso[provider]));
   for (const provider of ['google','microsoft'] as const) {
     const c = config.sso[provider]; if (!c) continue;
     const discoveryUrl = provider === 'google' ? 'https://accounts.google.com/.well-known/openid-configuration' :
@@ -56,7 +64,7 @@ export function mountCommercialUpload(app: Express, pool: Pool, storage: Storage
           const session: SendSession = {audience:'secure-send',identity,expiresAt:Date.now()+3600000};
           setCookie(res,SEND_SESSION_COOKIE,signValue(secret,session),{maxAgeSeconds:3600,secure:config.nodeEnv==='production'});
           res.redirect('/');
-        }}));
+        },...(invitationHooks?{invitation:invitationHooks}:{})}));
   }
   app.use('/api',commercialSession(identities,secret,origin));
   app.post('/api/logout',(_req,res)=>{clearCookie(res,SEND_SESSION_COOKIE);res.json({ok:true});});
@@ -106,6 +114,7 @@ export function mountCommercialUpload(app: Express, pool: Pool, storage: Storage
   if(customerWritePool){const customerUsage=commercialUsageRuntime(customerWritePool,gcs);app.use('/api/customer-admin',createRateLimiter({windowMs:60000,maxRequests:30}),createCustomerAdministrationRouter(new CommercialAdministrationService(customerWritePool,new PgCommercialUsageStore(customerWritePool),customerUsage),origin));}
   app.use('/api/audit-logs',createRateLimiter({windowMs:60000,maxRequests:10}),createHistoryExportRouter(
     new HistoryExportService(pool,config.commercial?.exportLimits ?? {maxDays:90,maxRows:10000,maxBytes:10*1024*1024})));
+  if(invitation)mountCommercialInvitationAdmin(app,invitation,origin);
   // The legacy global audit query is never mounted in customer mode.
   app.use('/api',(_req,res)=>res.status(404).json({error:'NOT_FOUND'}));
   const errors: ErrorRequestHandler = (err,_req,res,_next) => {

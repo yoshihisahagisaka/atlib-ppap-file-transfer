@@ -6,7 +6,12 @@
 <p class="notice">管理画面の決済操作（カード変更・契約変更・追加購入）は準備中です。</p></section>
 <section><h2>利用状況</h2><dl id="usage"></dl><p id="usage-status" role="status"></p></section>
 <section><h2>利用者管理</h2><div class="table"><table><thead><tr><th>メールアドレス</th><th>権限</th><th>状態</th><th>送信</th><th>操作</th></tr></thead><tbody id="users"></tbody></table></div><button type="button" id="users-prev" disabled>前へ</button><button type="button" id="users-next" disabled>次へ</button><p id="users-status" role="status"></p><p id="operation-status" role="status"></p><button id="refresh" type="button">最新情報を取得</button>
-<p class="notice">新規利用者の登録は現行の本人確認・承認手続きで行います。</p></section>
+</section>
+<section><h2>利用者招待</h2>
+<form id="invite-form"><label>メールアドレス <input type="email" name="email" maxlength="254" required autocomplete="off"></label><label>権限 <select name="role"><option value="member">一般利用者</option><option value="admin">企業管理者</option></select></label><label><input type="checkbox" name="sender" checked>ファイル送信を許可する</label><button type="submit" class="primary">招待メールを送信</button></form>
+<p class="notice">招待URLの有効期限は7日間です。招待の時点では送信者枠を予約しません。利用開始時に枠が不足する場合は利用者登録のみ完了し、送信権限は付与されません。</p>
+<div class="table"><table><thead><tr><th>招待先</th><th>権限</th><th>送信希望</th><th>状態</th><th>期限</th><th>操作</th></tr></thead><tbody id="invites"></tbody></table></div>
+<button id="invite-prev" type="button" disabled>前へ</button><button id="invite-next" type="button" disabled>次へ</button><button id="invite-refresh" type="button">最新情報を取得</button><p id="invite-status" role="status"></p></section>
 <section><h2>決済履歴</h2><p class="notice">独立照合後に確定した売上の履歴です。返金・取消等の最新状態を示すものではありません。</p><div class="table"><table><thead><tr><th>決済日時（日本時間）</th><th>用途</th><th>税抜額</th><th>消費税</th><th>税込額</th><th>区分</th></tr></thead><tbody id="payments"></tbody></table></div><button type="button" id="payment-prev" disabled>前へ</button><button type="button" id="payment-next" disabled>次へ</button><p id="payment-status" role="status"></p></section>
 <section><h2>送信履歴・監査CSV</h2><form id="history-form"><label>対象<select name="kind"><option value="transfers">送信履歴</option><option value="audit">転送監査</option></select></label><label>開始日<input type="date" name="from" required></label><label>終了日（含む）<input type="date" name="to" required></label><button type="submit">CSV出力</button></form><p id="history-status" role="status"></p></section>
-</main><script defer src="management.js"></script></body></html>
+</main><script defer src="management.js"></script><script defer src="invitation-management.js"></script></body></html>
