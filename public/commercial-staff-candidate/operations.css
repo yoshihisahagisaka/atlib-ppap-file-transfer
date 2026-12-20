@@ -1,0 +1,12 @@
+[hidden]{display:none!important}
+.brand{display:flex;flex-direction:column;align-items:flex-start;gap:6px}
+.brand-logo-surface{display:block;padding:6px 9px;background:#fff;border-radius:6px;width:132px;max-width:100%}
+.brand-logo-surface img{display:block;width:100%;height:auto;object-fit:contain}
+main{min-width:0}.table{max-width:100%;overflow-x:auto}
+#company-detail{display:grid;grid-template-columns:minmax(110px,1fr) minmax(0,2fr);gap:6px 12px}
+#company-detail dt,#company-detail dd{margin:0;overflow-wrap:anywhere}
+#permissions{padding-left:1.5rem}
+.faq details{padding:12px 0;border-bottom:1px solid var(--line,#d9e2ee)}
+.faq summary{cursor:pointer;font-weight:600}
+.faq{max-width:850px;margin:24px auto;padding:18px}
+@media(max-width:401px){.cards{grid-template-columns:1fr}.section-head{flex-wrap:wrap}#company-detail{grid-template-columns:1fr}.faq{margin:12px}}
