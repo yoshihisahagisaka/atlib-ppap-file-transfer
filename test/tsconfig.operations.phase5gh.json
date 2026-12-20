@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "lib": [
+      "ES2022"
+    ],
+    "outDir": "../dist",
+    "rootDir": "../src",
+    "strict": true,
+    "noImplicitAny": true,
+    "noUncheckedIndexedAccess": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "types": [
+      "node"
+    ],
+    "noEmit": true
+  },
+  "files": [
+    "../src/types/express.d.ts",
+    "../src/services/commercialOperationsCandidate.ts",
+    "../src/routes/commercialOperationsCandidateRoutes.ts"
+  ]
+}

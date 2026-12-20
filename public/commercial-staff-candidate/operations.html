@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Secure Send 運営管理</title>
+<link rel="stylesheet" href="/candidate-operations/staff.css"><link rel="stylesheet" href="/candidate-operations/operations.css">
+<script src="/candidate-operations/operations.js" defer></script></head>
+<body><div class="shell"><aside class="sidebar">
+<a class="brand" href="#dashboard" aria-label="Secure Send 運営管理"><span class="brand-logo-surface"><img src="/candidate-operations/atlib-logo.webp" alt="atLIB" width="2047" height="603"></span><small>SECURE SEND</small></a>
+<span class="env">検証環境</span><nav aria-label="管理メニュー"><a href="#dashboard">ダッシュボード</a><a href="#companies-panel">契約企業</a><a href="#permissions-panel">運営担当者・権限</a><a href="/candidate-operations/help.html">操作ガイド・FAQ</a></nav>
+</aside><div class="workspace"><header class="topbar"><h1>運営管理</h1><p id="global-status" role="status">権限を確認しています</p></header><main>
+<section id="dashboard" class="panel" hidden><div class="section-head"><h2>サービス全体</h2><label>対象月 <input id="month" type="month"></label><button id="refresh" type="button">表示更新</button></div>
+<p class="hint">過去の決済確認額（検証取引）です。返金・取消・実入金は未確認のため、確定売上や利益ではありません。</p>
+<div id="amounts" class="cards primary" aria-live="polite"></div>
+<h3>現在の利用状況</h3><div id="usage" class="cards" aria-live="polite"></div>
+<h3>6か月の決済確認額</h3><div class="table"><table><thead><tr><th>月</th><th>件数</th><th>税抜</th><th>消費税額</th><th>合計</th></tr></thead><tbody id="series"></tbody></table></div>
+<h3>システム原価・原価控除後利益</h3><p>未取得（請求データの自動連携未確認）</p><p id="dash-status" role="status"></p></section>
+<section id="companies-panel" class="panel" hidden><h2>契約企業</h2><div class="table"><table><thead><tr><th>企業名</th><th>状態</th><th>詳細</th></tr></thead><tbody id="companies"></tbody></table></div>
+<button id="companies-prev" type="button" class="secondary" disabled>前の50件</button> <button id="companies-next" type="button" class="secondary" disabled>次の50件</button><p id="companies-status" role="status"></p>
+<div id="detail-panel" hidden><h3 id="company-name"></h3><dl id="company-detail"></dl><h3>決済履歴・証憑状態</h3><div class="table"><table><thead><tr><th>取引日</th><th>用途</th><th>金額（税込）</th><th>証憑</th><th>請求先通知</th></tr></thead><tbody id="payments"></tbody></table></div>
+<button id="payments-prev" type="button" class="secondary" disabled>前の50件</button> <button id="payments-next" type="button" class="secondary" disabled>次の50件</button><p id="detail-status" role="status"></p></div></section>
+<section id="permissions-panel" class="panel"><h2>現在の運営権限</h2><ul id="permissions"></ul><p>権限の追加・変更は承認済み運用経路の確認後に行います。この検証画面には権限変更や自己昇格の操作はありません。</p></section>
+</main></div></div></body></html>
