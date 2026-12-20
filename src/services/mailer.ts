@@ -1,5 +1,6 @@
 import nodemailer, { type Transporter } from 'nodemailer';
 import type { Config } from '../config';
+import { assertReceiptPdf, receiptFilename } from './commercialReceiptPdf';
 
 export class MailAcceptanceError extends Error {
   readonly code: 'SMTP_PARTIAL_ACCEPTANCE'|'SMTP_OUTCOME_UNKNOWN';
@@ -168,6 +169,23 @@ export class Mailer {
         '有効期限：' + expiresAt.toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'}) + '\n' +
         '招待URLを第三者に共有しないでください。お心当たりがない場合は、このメールを削除してください。\n\n' +
         'Secure Send\n提供：atLIB株式会社',
+    });
+    acceptedRecipientCount(info,[to]);
+  }
+
+  /** Phase 5-F isolated candidate. Never send test receipts to real destinations. */
+  async sendCommercialReceipt(to: string, receiptId: string, pdf: Buffer): Promise<void> {
+    if (!this.commercialMode || !/^[A-Za-z0-9._+-]{1,64}@example\.invalid$/.test(to)) {
+      throw new Error('INVALID_COMMERCIAL_RECEIPT_RECIPIENT');
+    }
+    assertReceiptPdf(pdf);
+    const filename=receiptFilename(receiptId);
+    const info=await this.transporter.sendMail({
+      from:this.fromHeader,to,
+      subject:'【Secure Send】テスト帳票（無効）',
+      text:'隔離検証用の請求書兼領収書です。実際の決済・会計処理には使用できません。',
+      attachments:[{filename,content:pdf,contentType:'application/pdf'}],
+      disableFileAccess:true,disableUrlAccess:true,
     });
     acceptedRecipientCount(info,[to]);
   }
