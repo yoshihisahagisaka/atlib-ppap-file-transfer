@@ -13,5 +13,8 @@
 <div class="table"><table><thead><tr><th>招待先</th><th>権限</th><th>送信希望</th><th>状態</th><th>期限</th><th>操作</th></tr></thead><tbody id="invites"></tbody></table></div>
 <button id="invite-prev" type="button" disabled>前へ</button><button id="invite-next" type="button" disabled>次へ</button><button id="invite-refresh" type="button">最新情報を取得</button><p id="invite-status" role="status"></p></section>
 <section><h2>決済履歴</h2><p class="notice">独立照合後に確定した売上の履歴です。返金・取消等の最新状態を示すものではありません。</p><div class="table"><table><thead><tr><th>決済日時（日本時間）</th><th>用途</th><th>税抜額</th><th>消費税</th><th>税込額</th><th>区分</th></tr></thead><tbody id="payments"></tbody></table></div><button type="button" id="payment-prev" disabled>前へ</button><button type="button" id="payment-next" disabled>次へ</button><p id="payment-status" role="status"></p></section>
+<section><h2>請求書兼領収書（テスト）</h2><p class="notice">発行済みの検証用PDFを取得できます。正式な証憑としては使用できません。</p>
+<div class="table"><table><thead><tr><th>発行日</th><th>用途</th><th>税込額</th><th>請求先通知</th><th>操作</th></tr></thead><tbody id="receipts"></tbody></table></div>
+<button id="receipt-prev" type="button" disabled>前へ</button><button id="receipt-next" type="button" disabled>次へ</button><button id="receipt-refresh" type="button">最新情報を取得</button><p id="receipt-status" role="status"></p></section>
 <section><h2>送信履歴・監査CSV</h2><form id="history-form"><label>対象<select name="kind"><option value="transfers">送信履歴</option><option value="audit">転送監査</option></select></label><label>開始日<input type="date" name="from" required></label><label>終了日（含む）<input type="date" name="to" required></label><button type="submit">CSV出力</button></form><p id="history-status" role="status"></p></section>
-</main><script defer src="management.js"></script><script defer src="invitation-management.js"></script></body></html>
+</main><script defer src="management.js"></script><script defer src="invitation-management.js"></script><script defer src="receipt-management.js"></script></body></html>

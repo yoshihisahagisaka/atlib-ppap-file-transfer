@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.commercial.json","files":["../src/types/express.d.ts","../src/services/commercialReceiptPdf.ts","../src/services/commercialReceiptCandidate.ts","../src/routes/commercialReceiptCandidateRoutes.ts","../src/commercialReceiptCandidate.ts","../src/services/mailer.ts"]}
