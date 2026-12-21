@@ -11,13 +11,19 @@ import {CommercialDashboardService} from './services/commercialDashboard';
 import {createCommercialStaffRouter,staffAuthentication} from './routes/commercialStaffRoutes';
 import {createStaffWriteRouter} from './routes/commercialAdministrationRoutes';
 import {createRateLimiter} from './middleware/rateLimit';
+import {assertPhase6Fixture,mountPhase6OperationsCandidate,mountPhase6PrivateOperations} from './commercialPhase6Integration';
 
-export interface CommercialStaffAppOptions{staffReadPool:UsageSqlPool;staffWritePool:UsageSqlPool;expectedIapAudience:string;expectedOrigin:string;expectedDatabase:string;expectedReadRole:string;expectedWriteRole:string;verifyStaffAssertion?:Parameters<typeof staffAuthentication>[1];now?:()=>number}
+export interface CommercialStaffAppOptions{staffReadPool:UsageSqlPool;staffWritePool:UsageSqlPool;expectedIapAudience:string;expectedOrigin:string;expectedDatabase:string;expectedReadRole:string;expectedWriteRole:string;verifyStaffAssertion?:Parameters<typeof staffAuthentication>[1];now?:()=>number;phase6IsolatedCandidate?:true;phase6PrivateOperations?:true}
 
 async function readyPool(pool:UsageSqlPool,database:string,role:string):Promise<boolean>{let client:Awaited<ReturnType<UsageSqlPool['connect']>>|undefined;try{client=await pool.connect();await client.query("SET statement_timeout='5s'");const result=await client.query('SELECT current_database() database,current_user role');return result.rows.length===1&&result.rows[0]?.database===database&&result.rows[0]?.role===role;}catch{return false;}finally{client?.release();}}
 
 export function createCommercialStaffApp(options:CommercialStaffAppOptions):Express{
   const origin=new URL(options.expectedOrigin);if(origin.protocol!=='https:'||origin.origin!==options.expectedOrigin||origin.username||origin.password)throw Error('STAFF_ORIGIN_REQUIRED');
+  if(options.phase6IsolatedCandidate){assertPhase6Fixture(options.expectedOrigin,process.env.NODE_ENV);if(!options.verifyStaffAssertion)throw Error('PHASE6_FIXTURE_VERIFIER_REQUIRED');}
+  if(options.phase6PrivateOperations&&(options.phase6IsolatedCandidate||options.verifyStaffAssertion||options.now||
+    options.expectedDatabase!=='secure_send_staging'||options.staffReadPool===options.staffWritePool||
+    options.expectedReadRole!=='commercial_staff_readonly'||options.expectedWriteRole!=='commercial_staff_writer'||
+    process.env.NODE_ENV!=='production'||!options.expectedIapAudience.startsWith('/projects/747923289662/')))throw Error('PRIVATE_STAFF_OPERATIONS_CONFIG');
   const now=options.now??Date.now,usage=new CommercialUsageService(new PgCommercialUsageStore(options.staffWritePool),{now,newId:()=>{throw Error('NOT_AVAILABLE_IN_STAFF_APP');},transfer:async()=>null,metadata:async()=>null,deleteGeneration:async()=>{},uploadClosed:async()=>false});
   const administration=new CommercialAdministrationService(options.staffWritePool,new PgCommercialUsageStore(options.staffWritePool),usage),billingWrite=new CommercialBillingService(options.staffWritePool),billingRead=new CommercialBillingService(options.staffReadPool),dashboard=new CommercialDashboardService(options.staffReadPool,options.staffWritePool,now),staffRepository=new CommercialStaffRepository(options.staffReadPool);
   const app=express();app.disable('x-powered-by');app.set('trust proxy',true);app.use((_req,res,next)=>{res.setHeader('Cache-Control','no-store');res.setHeader('Pragma','no-cache');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");next();});
@@ -28,6 +34,8 @@ export function createCommercialStaffApp(options:CommercialStaffAppOptions):Expr
   app.use('/api/staff-write',createStaffWriteRouter(administration,billingWrite,billingRead,options.expectedIapAudience,options.expectedOrigin,options.verifyStaffAssertion,now,dashboard));
   const dir=path.join(__dirname,'../public/commercial-staff-candidate'),authenticate=staffAuthentication(options.expectedIapAudience,options.verifyStaffAssertion),authorizeUi:RequestHandler=async(req,res,next)=>{try{await staffRepository.authorizeAny(req.staffIdentity!,['dashboard:read','organizations:read','costs:write','contracts:write','billing:finalize']);next();}catch{res.status(403).json({error:'STAFF_ACCESS_DENIED'});}};
   app.get('/',authenticate,authorizeUi,(_req,res)=>res.sendFile(path.join(dir,'index.html')));app.use('/assets',authenticate,authorizeUi,express.static(dir,{index:false,fallthrough:false}));
+  if(options.phase6IsolatedCandidate)mountPhase6OperationsCandidate(app,options.staffReadPool,options.expectedIapAudience,options.verifyStaffAssertion,now);
+  if(options.phase6PrivateOperations)mountPhase6PrivateOperations(app,options.staffReadPool,options.expectedIapAudience);
   app.use((_req:Request,res:Response)=>res.status(404).json({error:'NOT_FOUND'}));
   const errors:ErrorRequestHandler=(error,_req,res,_next)=>{const sql=(error as{code?:string})?.code,code=error instanceof Error?error.message:'';if(sql==='42501'||/DENIED/.test(code)){res.status(403).json({error:'ACCESS_DENIED'});return;}if(sql==='40001'||sql==='23505'||/CONFLICT|MISMATCH/.test(code)){res.status(409).json({error:'ADMIN_CONFLICT'});return;}if(sql==='22023'||/^INVALID_|FUTURE_MONTH/.test(code)){res.status(400).json({error:'INVALID_REQUEST'});return;}res.status(500).json({error:'ADMIN_REQUEST_FAILED'});};app.use(errors);return app;
 }

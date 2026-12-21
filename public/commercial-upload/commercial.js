@@ -121,7 +121,7 @@ if (typeof document !== 'undefined') {
   function adminRange(kind='transfers') { return {kind,from:$('admin-from').value,to:$('admin-to').value}; }
   function canonical(value){if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';if(value&&typeof value==='object')return '{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}';return JSON.stringify(value);}
   async function canonicalSha256(value){const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(canonical(value)));return [...new Uint8Array(digest)].map(value=>value.toString(16).padStart(2,'0')).join('');}
-  function clearCustomerAdmin(){ui.adminHistory.replaceChildren();ui.adminStatus.textContent='';for(const id of['admin-target-user','admin-operation','admin-hash'])$(id).value='';$('admin-can-send').checked=false;ui.customerAdmin.hidden=true;activePrincipal=null;}
+  function clearCustomerAdmin(){ui.adminHistory.replaceChildren();ui.adminStatus.textContent='';for(const id of['admin-target-user','admin-operation','admin-hash'])$(id).value='';$('admin-can-send').checked=false;ui.customerAdmin.hidden=true;$('customer-management-link').hidden=true;$('legacy-customer-admin').hidden=false;activePrincipal=null;}
   async function loadAdminHistory() {
     const q=adminRange(),value=await api(`/api/audit-logs?kind=${q.kind}&from=${encodeURIComponent(q.from)}&to=${encodeURIComponent(q.to)}&limit=200`);ui.adminHistory.replaceChildren();for(const item of value.entries){const row=document.createElement('tr');for(const cell of[item.recordedAt,item.sender,item.to,item.filename,item.status])addTextCell(row,cell);ui.adminHistory.append(row);}setMessage(ui.adminStatus,value.hasMore?'先頭200件を表示しています。':'',false);
   }
@@ -243,6 +243,9 @@ if (typeof document !== 'undefined') {
     ui.workspace.hidden = false;
     ui.compose.hidden = session.canSend !== true;
     ui.customerAdmin.hidden = session.role !== 'admin';
+    const dedicatedManagement=session.role==='admin'&&session.customerManagementAvailable===true;
+    $('customer-management-link').hidden=!dedicatedManagement;
+    $('legacy-customer-admin').hidden=dedicatedManagement;
     ui.account.textContent = session.canSend === true
       ? '認証済み。所属企業の送信権限を確認しました。'
       : '認証済みですが、送信者権限がありません。';

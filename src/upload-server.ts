@@ -17,6 +17,7 @@ import { createTransferGroupRouter } from './routes/transferGroupRoutes';
 import { createAuditLogRouter } from './routes/auditLogRoutes';
 import { mountStagingIdentityObservation } from './routes/stagingIdentityObservationRoutes';
 import { Pool } from 'pg';
+import { privateManagementEnabled, assertPrivateManagementDatabase } from './commercialPhase6PrivateManagement';
 
 async function customerAdminPool(): Promise<Pool|undefined> {
   if (process.env.SECURE_SEND_CUSTOMER_ADMIN_ENABLED !== 'enabled') return undefined;
@@ -44,6 +45,8 @@ async function main(): Promise<void> {
 
   const pool = createPool(config);
   const customerWritePool = config.commercial ? await customerAdminPool() : undefined;
+  const managementEnabled = privateManagementEnabled(process.env.SECURE_SEND_CUSTOMER_MANAGEMENT_ENABLED, config, !!customerWritePool);
+  if (managementEnabled) await assertPrivateManagementDatabase(pool, customerWritePool!);
   const transferRepo = new TransferRepo(pool);
   const transferGroupRepo = new TransferGroupRepo(pool);
   const auditLogRepo = new AuditLogRepo(pool);
@@ -62,7 +65,7 @@ async function main(): Promise<void> {
   mountStagingIdentityObservation(app, config.stagingIdentityObservation);
 
   if (config.commercial) {
-    mountCommercialUpload(app,pool,storageService,auditLogRepo,config,logger,customerWritePool);
+    mountCommercialUpload(app,pool,storageService,auditLogRepo,config,logger,customerWritePool,managementEnabled);
   } else {
   app.use(createIapAuthMiddleware(config.iapAudiences, config.nodeEnv, logger));
   app.use('/api/transfers', createRateLimiter({ windowMs: 60 * 1000, maxRequests: 30 }));
