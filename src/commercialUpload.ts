@@ -31,12 +31,12 @@ import { PgCommercialUsageStore } from './services/pgCommercialUsageStore';
 import { createCustomerAdministrationRouter } from './routes/commercialAdministrationRoutes';
 import { CommercialInvitationCandidate } from './services/commercialInvitationCandidate';
 import { Mailer } from './services/mailer';
-import { mountPhase6CustomerCandidate, mountPhase6PrivateManagement, assertPhase6Fixture, type Phase6CustomerCandidateOptions } from './commercialPhase6Integration';
+import { mountPhase6CustomerCandidate, mountPhase6PrivateManagement, assertPhase6Fixture, type Phase6CustomerCandidateOptions, type Phase6PrivateCheckout } from './commercialPhase6Integration';
 import { invitationSsoHooks, mountCommercialInvitationLanding, mountCommercialInvitationAdmin } from './commercialInvitationCandidate';
 
 /** Opt-in composition of the existing server and OIDC protocol, not an additional auth service. */
 export function mountCommercialUpload(app: Express, pool: Pool, storage: StorageService,
-  audit: AuditLogRepo, config: Config, logger: pino.Logger, customerWritePool?: Pool, enableInvitationCandidate = false, phase6?: Phase6CustomerCandidateOptions): void {
+  audit: AuditLogRepo, config: Config, logger: pino.Logger, customerWritePool?: Pool, enableInvitationCandidate = false, phase6?: Phase6CustomerCandidateOptions, live?:Phase6PrivateCheckout): void {
   const origin = config.commercial?.origin, secret = config.sso.sessionSecret;
   if (!origin || new URL(origin).origin !== origin || !secret || secret.length < 32 ||
       (!config.sso.google && !config.sso.microsoft)) throw new Error('Commercial SSO/origin configuration required');
@@ -45,6 +45,8 @@ export function mountCommercialUpload(app: Express, pool: Pool, storage: Storage
     throw new Error('Commercial Microsoft SSO requires a concrete tenant ID, not common/organizations');
   }
   if(phase6){assertPhase6Fixture(origin,config.nodeEnv);if(!customerWritePool||enableInvitationCandidate)throw Error('PHASE6_FIXTURE_CONFIG');}
+  if(live&&(phase6||!enableInvitationCandidate||!customerWritePool||config.nodeEnv!=='production'||
+    config.gcpProjectId!=='atlib-secure-send-stg'||config.db.name!=='secure_send_staging'))throw Error('PHASE6_PRIVATE_CHECKOUT_CONFIG');
   const identities = new CommercialIdentityRepository(pool), gcs = storage.commercial();
   const usage = commercialUsageRuntime(pool,gcs);
   // Explicit management flag is resolved by upload-server after verifying DB capabilities.
@@ -118,7 +120,7 @@ export function mountCommercialUpload(app: Express, pool: Pool, storage: Storage
     new HistoryExportService(pool,config.commercial?.exportLimits ?? {maxDays:90,maxRows:10000,maxBytes:10*1024*1024})));
   if(invitation)mountCommercialInvitationAdmin(app,invitation,origin);
   if(phase6)mountPhase6CustomerCandidate(app,pool,customerWritePool!,identities,secret,origin,phase6);
-  else if(enableInvitationCandidate)mountPhase6PrivateManagement(app,pool,customerWritePool!,identities,secret,origin);
+  else if(enableInvitationCandidate)mountPhase6PrivateManagement(app,pool,customerWritePool!,identities,secret,origin,live);
   // The legacy global audit query is never mounted in customer mode.
   app.use('/api',(_req,res)=>res.status(404).json({error:'NOT_FOUND'}));
   const errors: ErrorRequestHandler = (err,_req,res,_next) => {

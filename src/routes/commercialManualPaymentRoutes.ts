@@ -4,7 +4,7 @@ import {manualPaymentCommandSchema, type CommercialManualPayment} from '../servi
 
 /** Explicit opt-in composition only. No startup/env binding in Phase 6 source candidate. */
 export function createCommercialManualPaymentRouter(service:CommercialManualPayment,audience:string,origin:string,
- verify?:Parameters<typeof staffAuthentication>[1]):Router {
+ verify?:Parameters<typeof staffAuthentication>[1],approvedOrganization?:string):Router {
  const router=Router();
  router.use(staffAuthentication(audience,verify));
  router.post('/confirm',async(req,res)=>{
@@ -13,7 +13,7 @@ export function createCommercialManualPaymentRouter(service:CommercialManualPaym
    res.status(403).json({error:'ORIGIN_DENIED'});return;
   }
   const parsed=manualPaymentCommandSchema.safeParse(req.body);
-  if(!parsed.success){res.status(400).json({error:'INVALID_REQUEST'});return;}
+  if(!parsed.success||(approvedOrganization!==undefined&&parsed.data.organizationId!==approvedOrganization)){res.status(400).json({error:'INVALID_REQUEST'});return;}
   try{res.json(await service.confirm(req.staffIdentity!,parsed.data));}
   catch{res.status(503).json({status:'HOLD'});}
  });

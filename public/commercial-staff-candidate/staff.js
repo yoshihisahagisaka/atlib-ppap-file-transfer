@@ -31,3 +31,19 @@ $('billing-form').addEventListener('submit',event=>{event.preventDefault();retur
 $('billing-csv').addEventListener('click',()=>{const organizationId=$('billing-org').value,billingMonth=$('billing-month').value,out=$('billing-result');if(!organizationId||!billingMonth){out.textContent='企業UUIDと対象月初日を入力してください。';return;}location.assign(`/api/staff-write/billing/${encodeURIComponent(organizationId)}/${encodeURIComponent(billingMonth)}.csv`);});
 $('approved-command-form').addEventListener('submit',event=>{event.preventDefault();return exclusive(event.submitter,async()=>{const out=$('approved-command-result');try{const body=JSON.parse($('approved-command-json').value);if(!body||Array.isArray(body)||typeof body!=='object')throw Error();if(!body.operationId)body.operationId=crypto.randomUUID();delete body.canonicalSha256;const command={...body,canonicalSha256:await canonicalSha256(body)};if(!confirm('承認済み内容を実行しますか。'))return;const value=await api($('approved-command-path').value,{method:'POST',body:JSON.stringify(command)});out.textContent=`実行結果: ${value.status}`;}catch{out.textContent='承認済みJSONの検証または実行に失敗しました。結果不明時は再送しないでください。';}});});
 void loadOrganizations();void $('dashboard-load').click();
+
+const phase6Form=$('phase6-command-form');
+if(phase6Form&&!$('phase6-command-section').hidden)phase6Form.addEventListener('submit',event=>{
+ event.preventDefault();
+ return exclusive(event.submitter,async()=>{
+  const out=$('phase6-command-result'),input=$('phase6-command-json');
+  try{
+   const body=JSON.parse(input.value);
+   if(!body||Array.isArray(body)||typeof body!=='object')throw Error();
+   if(!confirm('独立照合・承認済みの内容を実行しますか。'))return;
+   input.value='';
+   const value=await api($('phase6-command-path').value,{method:'POST',body:JSON.stringify(body)});
+   out.textContent=['COMMITTED','ALREADY_COMMITTED','RECONCILED_COMMITTED','APPROVED','ALREADY_APPROVED'].includes(value.status)?'完了': '確認・保留が必要です。再送しないでください。';
+  }catch{out.textContent='処理結果を確認してください。結果不明時は再送しないでください。';}
+ });
+});

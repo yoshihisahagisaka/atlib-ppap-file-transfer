@@ -73,7 +73,7 @@ export function renderCommercialReceiptHtml(value:ReceiptRenderInput):string {
 export interface ReceiptChromium {
  launch(options:{headless:true;timeout:number}):Promise<{
  newContext(options:{serviceWorkers:'block';javaScriptEnabled:false}):Promise<{
- route(pattern:string,handler:(route:{abort():Promise<void>})=>Promise<void>):Promise<void>;
+ route(pattern:string,handler:(route:{abort():Promise<void>})=>Promise<void>):Promise<unknown>;
  newPage():Promise<{
  setContent(html:string,options:{waitUntil:'load';timeout:number}):Promise<void>;
  emulateMedia(options:{media:'print'}):Promise<void>;
