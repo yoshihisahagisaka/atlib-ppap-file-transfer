@@ -1,6 +1,6 @@
 import nodemailer, { type Transporter } from 'nodemailer';
 import type { Config } from '../config';
-import { assertReceiptPdf, receiptFilename } from './commercialReceiptPdf';
+import { assertReceiptPdf, receiptFilename, receiptRecipientAllowed } from './commercialReceiptPdf';
 
 export class MailAcceptanceError extends Error {
   readonly code: 'SMTP_PARTIAL_ACCEPTANCE'|'SMTP_OUTCOME_UNKNOWN';
@@ -173,17 +173,17 @@ export class Mailer {
     acceptedRecipientCount(info,[to]);
   }
 
-  /** Phase 5-F isolated candidate. Never send test receipts to real destinations. */
-  async sendCommercialReceipt(to: string, receiptId: string, pdf: Buffer): Promise<void> {
-    if (!this.commercialMode || !/^[A-Za-z0-9._+-]{1,64}@example\.invalid$/.test(to)) {
+  /** Existing Phase 5-F SMTP attachment path. Test mode never sends to real destinations. */
+  async sendCommercialReceipt(to: string, receiptId: string, pdf: Buffer, environment:'test'|'live'='test'): Promise<void> {
+    if (!this.commercialMode || !receiptRecipientAllowed(to,environment)) {
       throw new Error('INVALID_COMMERCIAL_RECEIPT_RECIPIENT');
     }
     assertReceiptPdf(pdf);
     const filename=receiptFilename(receiptId);
     const info=await this.transporter.sendMail({
       from:this.fromHeader,to,
-      subject:'【Secure Send】テスト帳票（無効）',
-      text:'隔離検証用の請求書兼領収書です。実際の決済・会計処理には使用できません。',
+      subject:environment==='test'?'【Secure Send】テスト帳票（無効）':'【Secure Send】請求書兼領収書',
+      text:environment==='test'?'隔離検証用の請求書兼領収書です。実際の決済・会計処理には使用できません。':'Secure Sendの請求書兼領収書を添付いたします。内容をご確認ください。',
       attachments:[{filename,content:pdf,contentType:'application/pdf'}],
       disableFileAccess:true,disableUrlAccess:true,
     });

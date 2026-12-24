@@ -38,6 +38,6 @@ test('actual candidate router: IAP verified identity, strict pagination, no writ
  assert.equal((await fetch(base+'/unlisted.js',{headers})).status,404);
  r=await fetch(base+'/atlib-logo.webp',{headers});assert.equal(r.status,200);assert.equal(crypto.createHash('sha256').update(Buffer.from(await r.arrayBuffer())).digest('hex'),'848b6bbe1b0d0ae336cd1482f74fc51678d71b78a01b339324dfb8d8c69d3552');
  r=await fetch(base+'/',{headers});assert.equal(r.status,200);assert.match(r.headers.get('content-security-policy'),/frame-ancestors 'none'/);assert.match(await r.text(),/検証環境/);
- r=await fetch(base+'/help.html',{headers});assert.equal(r.status,200);assert.match(await r.text(),/正式な問い合わせ窓口は公開設定の確認後/);
+ r=await fetch(base+'/help.html',{headers});assert.equal(r.status,200);const help=await r.text();assert.ok(help.includes('href="https://www.atlib.jp/" target="_blank" rel="noopener noreferrer"'));assert.match(help,/atLIB公式サイトのお問い合わせフォーム/);
  }finally{await new Promise(r=>server.close(r));}
 });

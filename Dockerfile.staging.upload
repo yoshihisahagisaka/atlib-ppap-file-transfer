@@ -31,6 +31,9 @@ COPY --from=builder --chown=node:node /app/node_modules ./node_modules
 COPY --from=builder --chown=node:node /app/dist ./dist
 COPY --chown=node:node public/upload ./public/upload
 COPY --chown=node:node public/commercial-upload ./public/commercial-upload
+COPY --chown=node:node public/commercial-customer-candidate ./public/commercial-customer-candidate
+COPY --chown=node:node public/commercial-invitation-candidate ./public/commercial-invitation-candidate
+COPY --chown=node:node public/commercial-signup-candidate ./public/commercial-signup-candidate
 USER node
 EXPOSE 8080
 CMD ["node", "dist/upload-server.js"]
