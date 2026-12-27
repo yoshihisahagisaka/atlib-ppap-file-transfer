@@ -46,7 +46,7 @@ window.installSignupBridge = function(approvedAuthorization, handoff, showStatus
         if (resultCode !== 'Success') {finish('STOP: TOKEN_CALLBACK_FAILURE'); return;}
         // Official SDK writes the token to #tkn before calling back.
         const tkn = el('tkn').value;
-        if (typeof tkn !== 'string' || !tkn || tkn.trim() !== tkn || /\s/.test(tkn)) {
+        if (typeof tkn !== 'string' || !tkn || tkn.length>4096 || /[^\x21-\x7e]/.test(tkn)) {
           finish('STOP: TOKEN_MISSING_OR_INVALID'); return;
         }
         const adapter = get3DS();

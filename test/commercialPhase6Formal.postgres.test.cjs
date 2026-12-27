@@ -68,11 +68,11 @@ test('isolated PG17 formal: live-shaped mock ACK/HOLD, administrator confirmatio
  assert.equal(sendCount,1);assert.equal(await before(),0);assert.equal((await checkout.view(principal)).status,'HOLD');
  await assert.rejects(checkout.handoff(principal,issued.orderId,'synthetic-token',true));assert.equal(sendCount,1);
  const evidence={provider:'subsc-pay',environment:'live',merchantId:'123456',currency:'JPY',subtotalYen:1800,taxYen:180,totalYen:1980,cod:order.cod,gid:'123',recurringId:'456',status:'captured',cancelled:false,capturedAt,shippingYen:0,confirmedInitialEndsAt:contractAnniversaryAt(contractLocalDate(capturedAt),1)};
- const input={...key,evidenceReference:'synthetic-management-check',facts:evidence};
+ const input={...key,evidenceReference:'synthetic-management-check',facts:evidence,recurring:{initialGid:evidence.gid,acid:evidence.recurringId,state:'active',cycle:'monthly',subtotalYen:evidence.subtotalYen,taxYen:evidence.taxYen,totalYen:evidence.totalYen,shippingYen:0,nextChargeAt:evidence.confirmedInitialEndsAt}};
  const {shippingYen,...normalized}=evidence;
  await assert.rejects(writer.applyVerifiedCapture(org,issued.orderId,{...normalized,verifiedAt:Date.now()}),e=>e.code==='23514'&&e.message==='independent live confirmation required');
  assert.deepEqual(await manual.confirm({...paymentActor,subject:'999'},input),{status:'HOLD'});
- assert.deepEqual(await manual.confirm(paymentActor,{...input,facts:{...evidence,gid:'789'}}),{status:'HOLD'});
+ assert.deepEqual(await manual.confirm(paymentActor,{...input,facts:{...evidence,gid:'789'},recurring:{...input.recurring,initialGid:'789'}}),{status:'HOLD'});
  assert.equal(await before(),0);
  assert.deepEqual(await manual.confirm(paymentActor,input),{status:'COMMITTED'});
  assert.deepEqual(await manual.confirm(paymentActor,input),{status:'ALREADY_COMMITTED'});

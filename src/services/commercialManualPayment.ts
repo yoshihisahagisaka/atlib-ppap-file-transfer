@@ -23,7 +23,13 @@ const validAmounts=(p:{subtotalYen:number;taxYen:number;totalYen:number})=>
 export const manualPaymentCommandSchema=z.object({
  organizationId:z.string().uuid(),orderId:id,evidenceReference:id,
  facts:facts.refine(p=>{try{return validAmounts(p)&&p.confirmedInitialEndsAt===contractAnniversaryAt(contractLocalDate(p.capturedAt),1);}catch{return false;}}),
-}).strict();
+ // Staff reads the actual recurring record from the merchant screen, not the
+ // expected order or optional CAPTURE response echoes. Evidence reference binds both screens.
+ recurring:z.object({initialGid:providerId,acid:providerId,state:z.literal('active'),cycle:z.literal('monthly'),
+   subtotalYen:yen,taxYen:yen,totalYen:yen.positive(),shippingYen:z.literal(0),nextChargeAt:ms}).strict(),
+}).strict().refine(({facts:f,recurring:r})=>r.initialGid===f.gid&&r.acid===f.recurringId&&
+ r.subtotalYen===f.subtotalYen&&r.taxYen===f.taxYen&&r.totalYen===f.totalYen&&
+ validAmounts(r)&&r.nextChargeAt===f.confirmedInitialEndsAt);
 const confirmed=facts.omit({shippingYen:true}).extend({verifiedAt:ms}).strict();
 type Writer=Pick<CommercialPaymentService,'reconcile'|'applyVerifiedCapture'>;
 export class CommercialManualPayment {

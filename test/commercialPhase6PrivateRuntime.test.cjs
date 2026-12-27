@@ -17,7 +17,7 @@ test('default disabled; explicit staging production flag and one organization on
  });
  env({SECURE_SEND_PHASE6_PRIVATE_ORG_ID:undefined},()=>assert.throws(phase6PrivateOrganization));
 });
-test('merchant CSP is explicit and rejects wildcard, capture form, invalid timeout and extra keys',()=>{
+test('merchant checkout CSP is explicit; issuer HTTPS only, fixed XHR, rejects wildcard, exact capture form, invalid timeout and extra keys',()=>{
  const base={totalFlowMs:90000,frameOrigins:['https://issuer.example.invalid'],connectOrigins:[],formSources:['https://issuer.example.invalid/challenge']};
  const p=privateSdkPolicy(JSON.stringify(base));
  const csp=privateSignupCsp(p);
@@ -26,6 +26,15 @@ test('merchant CSP is explicit and rejects wildcard, capture form, invalid timeo
  const html=privateSignupHtml(readFileSync('public/commercial-signup-candidate/index.html','utf8'),p);
  assert.match(html,/data-phase6-flow-timeout-ms="90000"/);
  assert.match(html,/EMV3DSAdapter\.js/);
+ assert.match(html,/id="mainform" method="POST" action="\/signup-candidate\/"/);
+ const dynamic=privateSdkPolicy(JSON.stringify({...base,frameOrigins:['https:'],connectOrigins:['https://robotpayment.as1.gpayments.net'],formSources:['https:']}));
+ const policy=privateSignupCsp(dynamic);
+ assert.match(policy,/frame-src https:\/\/credit\.j-payment\.co\.jp https:;/);
+ assert.match(policy,/connect-src 'self' https:\/\/credit\.j-payment\.co\.jp https:\/\/robotpayment\.as1\.gpayments\.net;/);
+ assert.match(policy,/form-action https:;/);
+ assert.match(policy,/script-src 'self' https:\/\/credit\.j-payment\.co\.jp 'unsafe-inline';/);
+ for(const x of [{...base,connectOrigins:['https:']},{...base,frameOrigins:['https:','https://issuer.example.invalid']},{...base,formSources:['http:']}])assert.throws(()=>privateSdkPolicy(JSON.stringify(x)));
+
  for(const x of [{...base,totalFlowMs:0},{...base,frameOrigins:['https://*.example.invalid']},{...base,formSources:['https://credit.j-payment.co.jp/gateway/gateway_token.aspx']},{...base,connectOrigins:['http://issuer.example.invalid']},{...base,extra:true}])assert.throws(()=>privateSdkPolicy(JSON.stringify(x)));
 });
 test('receipt private recipient policy requires explicit distinct real addresses; no send',()=>{

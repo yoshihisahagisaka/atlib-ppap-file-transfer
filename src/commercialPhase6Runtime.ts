@@ -87,7 +87,8 @@ export async function openPhase6Pool(kind:Kind):Promise<Pool>{
   }catch(e){await pool.end();throw e;}
 }
 
-// Explicit deploy-time merchant contract, no inferred issuer wildcard or mock timeout.
+// Explicit deploy-time merchant contract. The checkout may opt into the HTTPS
+// scheme for issuer-controlled frames/forms; never for scripts or XHR. No mock timeout.
 // totalFlowMs may be populated only if Owner confirms a single bounded overall deadline.
 export type PrivateSdkPolicy=Readonly<{totalFlowMs:number;frameOrigins:readonly string[];connectOrigins:readonly string[];formSources:readonly string[]}>;
 export function privateSdkPolicy(raw:string):PrivateSdkPolicy {
@@ -97,11 +98,16 @@ export function privateSdkPolicy(raw:string):PrivateSdkPolicy {
   if(Object.keys(x).sort().join(',')!=='connectOrigins,formSources,frameOrigins,totalFlowMs'||
     typeof x.totalFlowMs!=='number'||!Number.isSafeInteger(x.totalFlowMs)||x.totalFlowMs<1||x.totalFlowMs>2147483647)
     throw Error('PHASE6_SDK_POLICY_INVALID');
-  const sources=(v:unknown,form:boolean):string[]=>{
+  const sources=(v:unknown,form:boolean,issuerDynamic=false):string[]=>{
     if(!Array.isArray(v)||v.length>32)throw Error('PHASE6_SDK_POLICY_INVALID');
     const result:string[]=[];
     for(const value of v){
       if(typeof value!=='string'||!/^[A-Za-z0-9:/._~-]+$/.test(value))throw Error('PHASE6_SDK_POLICY_INVALID');
+      // Only the exact HTTPS scheme, and only as the sole configured issuer source.
+      if(value==='https:'){
+        if(!issuerDynamic||v.length!==1)throw Error('PHASE6_SDK_POLICY_INVALID');
+        result.push(value);continue;
+      }
       const u=new URL(value);
       if(u.protocol!=='https:'||u.username||u.password||u.port||u.search||u.hash||
         (form?(u.origin+u.pathname!==value||u.pathname==='/'||u.pathname.endsWith('/')||
@@ -112,6 +118,6 @@ export function privateSdkPolicy(raw:string):PrivateSdkPolicy {
     }
     return result;
   };
-  return {totalFlowMs:x.totalFlowMs,frameOrigins:sources(x.frameOrigins,false),
-    connectOrigins:sources(x.connectOrigins,false),formSources:sources(x.formSources,true)};
+  return {totalFlowMs:x.totalFlowMs,frameOrigins:sources(x.frameOrigins,false,true),
+    connectOrigins:sources(x.connectOrigins,false),formSources:sources(x.formSources,true,true)};
 }

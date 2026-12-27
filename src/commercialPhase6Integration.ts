@@ -34,12 +34,12 @@ const admin:RequestHandler=(req,res,next)=>{
   catch{res.status(403).json({error:'ACCESS_DENIED'});}
 };
 const defaultAssetCsp="default-src 'none';script-src 'self';style-src 'self';img-src 'self';connect-src 'self';base-uri 'none';form-action 'none';frame-ancestors 'none'";
-function fixedAssets(app:Express,prefix:string,dir:string,files:readonly string[],auth:RequestHandler,html?:string,csp=defaultAssetCsp){
+function fixedAssets(app:Express,prefix:string,dir:string,files:readonly string[],auth:RequestHandler,html?:string,csp=defaultAssetCsp,checkoutReferrer=false){
   const root=path.resolve(__dirname,'../public',dir);
   for(const name of files){
     const url=name==='index.html'?prefix+'/':prefix+'/'+name;
     app.get(url,auth,admin,(_req,res)=>{
-      res.set({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',
+      res.set({'Cache-Control':'no-store','Referrer-Policy':checkoutReferrer&&name==='index.html'?'strict-origin-when-cross-origin':'no-referrer','X-Content-Type-Options':'nosniff',
         'X-Robots-Tag':'noindex, nofollow',
         'Content-Security-Policy':csp});
       if(name==='index.html'&&html!==undefined){res.type('html').send(html);return;}
@@ -69,6 +69,7 @@ function replaceOnce(s:string,from:string,to:string):string {
 export function privateSignupHtml(template:string,policy:PrivateSdkPolicy):string {
   let s=replaceOnce(template,
     `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">`,'');
+  s=replaceOnce(s,'<form id="mainform" autocomplete="off">','<form id="mainform" method="POST" action="/signup-candidate/" autocomplete="off">');
   s=replaceOnce(s,'<body>','<body data-phase6-flow-timeout-ms="'+policy.totalFlowMs+'">');
   s=replaceOnce(s,'<input type="hidden" id="tkn" value="">',
     '<input type="hidden" id="tkn" name="tkn" value=""><div id="CARD_INPUT_FORM"></div><div id="EMV3DS_INPUT_FORM"></div>');
@@ -80,7 +81,7 @@ export function privateSignupHtml(template:string,policy:PrivateSdkPolicy):strin
 }
 export function privateSignupCsp(policy:PrivateSdkPolicy):string{
   const sources=(a:readonly string[])=>[...new Set(a)].join(' ');
-  return ["default-src 'none'","script-src 'self' "+sdkOrigin,"style-src 'self' 'unsafe-inline' "+sdkOrigin,
+  return ["default-src 'none'","script-src 'self' "+sdkOrigin+" 'unsafe-inline'","style-src 'self' 'unsafe-inline' "+sdkOrigin,
     "img-src 'self' data: "+sdkOrigin,"connect-src "+sources(["'self'",sdkOrigin,...policy.connectOrigins]),
     "frame-src "+sources([sdkOrigin,...policy.frameOrigins]),
     "form-action "+(policy.formSources.length?sources(policy.formSources):"'none'"),
@@ -112,7 +113,7 @@ export function mountPhase6PrivateManagement(app:Express,read:UsageSqlPool,write
     app.use('/api/signup-candidate',scope,createRateLimiter({windowMs:60000,maxRequests:30}),createCommercialSignupCandidateRouter(live.signup,origin));
     const signupRoot=path.resolve(__dirname,'../public/commercial-signup-candidate');
     fixedAssets(app,'/signup-candidate','commercial-signup-candidate',['index.html','signup.css','bridge.js','signup.js'],(req,res,next)=>auth(req,res,err=>{if(err){next(err);return;}scope(req,res,next);}),
-      privateSignupHtml(readFileSync(path.join(signupRoot,'index.html'),'utf8'),live.sdk),privateSignupCsp(live.sdk));
+      privateSignupHtml(readFileSync(path.join(signupRoot,'index.html'),'utf8'),live.sdk),privateSignupCsp(live.sdk),true);
   }
   fixedAssets(app,'/customer','commercial-customer-candidate',
     live?['index.html','management.css','management.js','invitation-management.js','receipt-management.js']:['index.html','management.css','management.js','invitation-management.js'],
