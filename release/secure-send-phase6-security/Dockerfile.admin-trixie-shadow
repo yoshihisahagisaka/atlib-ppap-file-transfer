@@ -1,0 +1,51 @@
+# Secure Send Phase 6 Admin/Receipt: preserve the already-built application.
+# Debian DSA-6714-1; require exact passwd/login.defs inventory before update.
+FROM asia-northeast1-docker.pkg.dev/atlib-secure-send-stg/secure-send-stg/secure-send-admin@sha256:f312e5afa63efcda81e10ff839e3cec564e16184faa8d35ac8f9d33fafbfa686 AS runtime
+ARG SOURCE_REVISION
+LABEL org.opencontainers.image.revision=$SOURCE_REVISION
+
+USER root
+RUN set -eu; \
+    export LC_ALL=C; \
+    old='1:4.17.4-2'; \
+    fixed='1:4.17.5-0+deb13u1'; \
+    w="$(mktemp -d)"; \
+    trap 'rm -rf -- "$w"' EXIT; \
+    fmt='${Package}\t${Architecture}\t${Version}\t${source:Package}\t${Status}\n'; \
+    dpkg-query -W -f="$fmt" > "$w/before"; \
+    awk -F '\t' -v OFS='\t' -v old="$old" -v fixed="$fixed" ' \
+      $4=="shadow" { \
+        if ($3!=old || $5!="install ok installed") { bad=1; exit 1 } \
+        if ($1=="passwd" && $2=="amd64") p++; \
+        else if ($1=="login.defs" && $2=="all") l++; \
+        else { bad=1; exit 1 } \
+        $3=fixed \
+      } \
+      { print } \
+      END { if (bad || p!=1 || l!=1) exit 1 }' "$w/before" > "$w/expected"; \
+    snapshot_accounts() { for f in /etc/passwd /etc/group /etc/shadow /etc/gshadow; do \
+      if [ -e "$f" ]; then sha256sum "$f"; else printf "ABSENT %s\n" "$f"; fi; done; }; \
+    snapshot_accounts > "$w/accounts"; \
+    apt-get update; \
+    apt-get -s --no-install-recommends --only-upgrade --no-remove install \
+      "passwd=$fixed" "login.defs=$fixed" > "$w/plan"; \
+    cat "$w/plan"; \
+    awk ' \
+      /^(Remv|Purg) / { bad=1; exit 1 } \
+      /^Inst / { \
+        n=$2; sub(/:(amd64|all)$/,"",n); \
+        if (n=="passwd") p++; else if (n=="login.defs") l++; \
+        else { bad=1; exit 1 } \
+      } \
+      END { if (bad || p!=1 || l!=1) exit 1 }' "$w/plan"; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends --only-upgrade --no-remove install \
+      "passwd=$fixed" "login.defs=$fixed"; \
+    dpkg-query -W -f="$fmt" > "$w/after"; \
+    sort "$w/expected" > "$w/expected.sorted"; \
+    sort "$w/after" > "$w/after.sorted"; \
+    diff -u "$w/expected.sorted" "$w/after.sorted"; \
+    snapshot_accounts > "$w/accounts.after"; \
+    cmp -s "$w/accounts" "$w/accounts.after"; \
+    rm -rf /var/lib/apt/lists/*; \
+    printf 'PHASE6_ADMIN_SHADOW_EXACT_PACKAGE_DELTA=PASS\n'
+USER node
