@@ -5,6 +5,7 @@ import { assertCustomerAdmin, AuthorizationDenied } from '../domain/tenantAuthor
 import type { CommercialCustomerCandidate } from '../services/commercialCustomerCandidate';
 
 const page=z.object({offset:z.coerce.number().int().min(0).max(1000000).default(0),limit:z.coerce.number().int().min(1).max(100).default(50)}).strict();
+const seats=z.object({requestedSeats:z.string().regex(/^(0|[1-9][0-9]{0,6})$/).transform(Number).pipe(z.number().int().min(0).max(1000000))}).strict();
 const role=z.object({targetUserId:z.string().uuid().regex(/^[a-f0-9-]+$/),role:z.enum(['admin','member']),
   operationId:z.string().regex(/^[A-Za-z0-9_.:-]{1,160}$/),canonicalSha256:z.string().regex(/^[0-9a-f]{64}$/)}).strict();
 /** Isolated candidate. Mount only behind existing commercialSession at integration. */
@@ -18,6 +19,11 @@ export function createCommercialCustomerCandidateRouter(service:CommercialCustom
   r.get('/contract',asyncRoute(async(req,res)=>{
     if(Object.keys(req.query).length){res.status(400).json({error:'INVALID_REQUEST'});return;}
     res.json(await service.contract(req.sendPrincipal!));
+  }));
+  r.get('/contract-change-quote',asyncRoute(async(req,res)=>{
+    const q=seats.safeParse(req.query);
+    if(!q.success){res.status(400).json({error:'INVALID_REQUEST'});return;}
+    res.json(await service.contractChangeQuote(req.sendPrincipal!,q.data.requestedSeats));
   }));
   r.get('/payments',asyncRoute(async(req,res)=>{
     const q=page.safeParse(req.query);if(!q.success){res.status(400).json({error:'INVALID_PAGE'});return;}

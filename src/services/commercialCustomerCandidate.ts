@@ -3,6 +3,15 @@ import type { SendPrincipal } from './commercialIdentity';
 import { assertCustomerAdmin, AuthorizationDenied } from '../domain/tenantAuthorization';
 import { identifier, requireValue } from '../domain/commercialUsage';
 import { canonicalSha256 } from './commercialAdministration';
+import { COMMERCIAL_PRICE_RULES, previewCommercialMonthlyPrice, previewCommercialContractChange } from '../domain/commercialPricing';
+import type { CommercialPriceVersionId, CommercialContractChangePreview } from '../domain/commercialPricing';
+import type { ContractPeriod } from '../domain/commercialContractPeriod';
+
+type ChangeContext = {status:'READY'; currentSeats:number; monthlySubtotalYen:number;
+  priceVersionId:CommercialPriceVersionId; rules:unknown; unSpecialEligibilityApproved:boolean;
+  period:ContractPeriod; requestedAt:number} | {status:'UNAVAILABLE'};
+type ChangeQuote = CommercialContractChangePreview | {status:'UNAVAILABLE'};
+
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export type MemberRole = 'admin'|'member';
@@ -20,6 +29,21 @@ export class CommercialCustomerCandidate {
   }
   contract(actor: SendPrincipal): Promise<unknown> {
     return this.read(actor,'SELECT commercial_customer_contract_view($1,$2) AS value');
+  }
+  /** Read-only estimate. The DB rechecks live tenant-admin membership and paid period;
+   * the browser provides only the desired seat count, never prices or contract dates. */
+  async contractChangeQuote(actor:SendPrincipal,requestedSeats:number):Promise<ChangeQuote> {
+    assertCustomerAdmin(actor);
+    requireValue(Number.isSafeInteger(requestedSeats)&&requestedSeats>=0&&requestedSeats<=1000000,'INVALID_SENDER_SEATS');
+    const context=await this.read(actor,'SELECT commercial_customer_contract_change_context($1,$2) AS value') as ChangeContext;
+    if(context?.status==='UNAVAILABLE')return {status:'UNAVAILABLE'};
+    requireValue(context?.status==='READY','CHANGE_CONTEXT_INVALID');
+    const options={unSpecialEligibilityApproved:context.unSpecialEligibilityApproved===true};
+    const price=previewCommercialMonthlyPrice(context.priceVersionId,context.currentSeats,options);
+    requireValue(price.status==='CALCULATED'&&price.monthlySubtotalYen===context.monthlySubtotalYen&&
+      context.rules!=null&&canonicalSha256(context.rules)===canonicalSha256(COMMERCIAL_PRICE_RULES[context.priceVersionId]),'CONTRACT_PRICE_MISMATCH');
+    return previewCommercialContractChange({priceVersionId:context.priceVersionId,currentSeats:context.currentSeats,
+      requestedSeats,period:context.period,requestedAt:context.requestedAt},options);
   }
   async payments(actor: SendPrincipal,offset:number,limit:number): Promise<unknown> {
     assertCustomerAdmin(actor);

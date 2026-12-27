@@ -47,6 +47,16 @@ role_count="$(sudo -n docker exec "$postgres" psql -X -Atq -v ON_ERROR_STOP=1 -U
 [[ "$role_count" == 3 ]] || stop ROLE_GATE
 [[ "$(protected_counts)" == "$protected_before" ]] || stop PROTECTED_COUNTS_CHANGED
 sudo -n docker exec -i "$postgres" psql -X -q -v ON_ERROR_STOP=1 -U send_migrator -d secure_send_staging -f - < docs/commercial-phase6-formal-postflight.sql
+# Preserve the original 015–021 ledger and catalog gate. Extend only this
+# disposable fixture with the forward read-only contract quote candidate.
+quote_sql=docs/commercial-phase6-forward/022_commercial_contract_change_quote.sql
+echo '04e767e102eca4e1a8e4da0a451f4e8b04f0bb86b9b9e7030279dcc0b6d94b54  docs/commercial-phase6-forward/022_commercial_contract_change_quote.sql' | sha256sum -c - || stop QUOTE_SOURCE_SHA
+quote_ledger="$bundle/quote-ledger.txt"
+{ cat "$ledger"; printf '%s\n' 022_commercial_contract_change_quote.sql; } > "$quote_ledger"
+ledger="$quote_ledger"
+apply_candidate 022_commercial_contract_change_quote.sql "$quote_sql"
+[[ "$(db -c 'SELECT filename FROM schema_migrations ORDER BY filename')" == "$(cat "$ledger")" ]] || stop QUOTE_LEDGER_EXACT
+[[ "$(protected_counts)" == "$protected_before" ]] || stop QUOTE_PROTECTED_COUNTS_CHANGED
 echo PHASE6_PRIVATE_SCHEMA_ACL=PASS
 # Passwordless LOGIN is restricted to the existing disposable PG17 network.
 # No cloud DB role, Secret, IAM or real provider access.

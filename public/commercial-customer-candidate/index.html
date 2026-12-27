@@ -3,6 +3,9 @@
 <title>Secure Send | 契約企業管理</title><link rel="stylesheet" href="management.css"></head>
 <body><main><header><h1>Secure Send</h1><p><a href="/">ファイル送信画面に戻る</a></p><p id="company">契約企業管理</p><p id="session-status" role="status"></p></header>
 <section><h2>契約内容</h2><dl id="contract"></dl><p id="contract-status" role="status"></p>
+<h3>契約人数の変更見積り</h3><label>変更後の契約送信者数 <input type="number" id="change-seats" min="0" max="1000000" step="1" inputmode="numeric" disabled></label><button type="button" id="change-quote" disabled>金額を確認</button>
+<p class="notice">追加は日割り、削減は次回更新時に反映予定です。0名は解約の見積りです。見積りだけでは、契約変更・解約・決済は行われません。</p>
+<dl id="change-result"></dl><p id="change-status" role="status"></p>
 <p class="notice">管理画面の決済操作（カード変更・契約変更・追加購入）は準備中です。</p></section>
 <section><h2>利用状況</h2><dl id="usage"></dl><p id="usage-status" role="status"></p></section>
 <section><h2>利用者管理</h2><div class="table"><table><thead><tr><th>メールアドレス</th><th>権限</th><th>状態</th><th>送信</th><th>操作</th></tr></thead><tbody id="users"></tbody></table></div><button type="button" id="users-prev" disabled>前へ</button><button type="button" id="users-next" disabled>次へ</button><p id="users-status" role="status"></p><p id="operation-status" role="status"></p><button id="refresh" type="button">最新情報を取得</button>

@@ -12,6 +12,7 @@ const {PgCommercialUsageStore}=require('../dist/services/pgCommercialUsageStore'
 const {COMMERCIAL_PRICE_RULES}=require('../dist/domain/commercialPricing');
 const {contractLocalDate,contractAnniversaryAt}=require('../dist/domain/commercialContractPeriod');
 const {CommercialIdentityRepository}=require('../dist/services/commercialIdentity');
+const {CommercialCustomerCandidate}=require('../dist/services/commercialCustomerCandidate');
 const {AuthorizationDenied}=require('../dist/domain/tenantAuthorization');
 const org='10000000-0000-4000-8000-000000000070',adminUser='20000000-0000-4000-8000-000000000070',other='10000000-0000-4000-8000-000000000071',otherUser='20000000-0000-4000-8000-000000000071';
 const issuer='https://accounts.google.com',subject='70707070707070707070',email='invite-admin@example.invalid',staffSubject='99990000999900009999',msIssuer='https://login.microsoftonline.com/30000000-0000-4000-8000-000000000070/v2.0';
@@ -85,6 +86,18 @@ test('isolated PG17 formal: live-shaped mock ACK/HOLD, administrator confirmatio
  await q("INSERT INTO users(id,status) VALUES($1,'active')",[otherUser]);
  await q("INSERT INTO memberships(organization_id,user_id,role,status,can_send) VALUES($1,$2,'admin','active',false)",[other,otherUser]);
  const outsider={...principal,organization:{id:other,status:'active'},user:{id:otherUser,status:'active'},membership:{...principal.membership,organizationId:other,userId:otherUser}};
+ // Forward quote reads only the current verified paid period. No provider calls or new captures.
+ const quoteService=new CommercialCustomerCandidate(read,customer);
+ const quote=await quoteService.contractChangeQuote(principal,2);
+ assert.equal(quote.status,'CALCULATED');assert.equal(quote.change,'INCREASE');assert.equal(quote.nextRecurring.totalYen,2310);
+ assert.equal(quote.nextRenewalAt,evidence.confirmedInitialEndsAt);
+ const cancellation=await quoteService.contractChangeQuote(principal,0);
+ assert.equal(cancellation.change,'CANCEL');assert.equal(cancellation.dueNow.totalYen,0);
+ assert.deepEqual(await quoteService.contractChangeQuote(outsider,2),{status:'UNAVAILABLE'});
+ assert.equal((await read.query('SELECT commercial_customer_contract_change_context($1,$2) AS value',[org,otherUser])).rows[0].value,null);
+ for(const rolePool of [customer,staff,payment,receipt,connector])await acl(rolePool.query('SELECT commercial_customer_contract_change_context($1,$2)',[org,adminUser]));
+ assert.equal(await before(),1);
+
 
  const pdf=fixturePdf(),sha=receiptPdfSha(pdf),commands=[];
  const approve=new StaffReceiptCandidate(staff),service=new CommercialCustomerReceiptCandidate(read,customer);
@@ -132,6 +145,6 @@ test('isolated PG17 formal: live-shaped mock ACK/HOLD, administrator confirmatio
  await assert.rejects(q("DELETE FROM commercial_receipt_documents WHERE receipt_id=$1",[id]),e=>e.code==='23514');
  assert.equal((await q('SELECT count(*)::int n FROM commercial_payment_captures WHERE organization_id=$1',[org])).rows[0].n,1);
  assert.equal((await q('SELECT count(*)::int n FROM commercial_receipt_documents WHERE organization_id=$1',[org])).rows[0].n,1);
- assert.equal((await q('SELECT count(*)::int n FROM schema_migrations')).rows[0].n,20);
+ assert.equal((await q('SELECT count(*)::int n FROM schema_migrations')).rows[0].n,21);
  }finally{await Promise.all(Object.values(pools).map(p=>p.end()));}
 });
