@@ -1,4 +1,4 @@
-import { ContractPeriod, contractAnniversaryAt, contractLocalDate, validateContractPeriod } from './commercialContractPeriod';
+import { type ContractPeriod, contractAnniversaryAt, contractLocalDate, validateContractPeriod } from './commercialContractPeriod';
 
 export const COMMERCIAL_PRICE_VERSION_IDS = {
   general: 'issue-13-general-v1',

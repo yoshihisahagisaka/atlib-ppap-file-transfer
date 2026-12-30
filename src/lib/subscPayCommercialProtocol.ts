@@ -122,6 +122,27 @@ export function parseOperation(op: Operation,status: number,body: unknown): Hold
   if(![am,tx,sf,ta].every(yen)||Number(am)+Number(tx)+Number(sf)!==Number(ta))return hold('AMOUNT_FORMAT');
   return result;
 }
+/** Card replacement only (ROBOT PAYMENT change/stop spec, pp. 6, 18).
+ * Server-loaded recurring binding and verified current contact; never collect PAN.
+ * Use the same values for SDK authentication and the subsequent request.
+ * No live route, transport allowlist expansion or entitlement mutation. */
+export function cardChangeAuthParams(aid:string,binding:Readonly<{gid:string;acid:string}>,tkn:string,email:string) {
+  requireValue(/^\d{6}$/.test(aid)&&positiveProviderId(binding?.gid)&&positiveProviderId(binding?.acid),'BINDING_INVALID');
+  requireValue(typeof tkn==='string'&&tkn.length>0&&tkn.length<=4096&&!/[^\x21-\x7e]/.test(tkn),'TOKEN_INVALID');
+  requireValue(typeof email==='string'&&email.length<=254&&/^[-+.a-zA-Z0-9_]+@[-.a-zA-Z0-9]+\.[a-zA-Z]{2,}$/.test(email),'CONTACT_INVALID');
+  return Object.freeze({aid,tkn,acid:binding.acid,em:email});
+}
+/** An SDK Success is permission to ask the provider, not proof of authentication.
+ * This pure builder deliberately cannot send via the existing allowlisted transport.
+ * The future one-attempt authorized workflow must reconcile provider state first. */
+export function cardChangeRequest(aid:string,binding:Readonly<{gid:string;acid:string}>,tkn:string,email:string,callbackCode:string):ProviderRequest {
+  requireValue(callbackCode==='Success','3DS_CALLBACK_FAILURE');
+  const params=cardChangeAuthParams(aid,binding,tkn,email);
+  return request('accgate_token.aspx',{...params,cmd:'1'});
+}
+export function parseCardChange(status:number,body:unknown):Hold|OperationAck {
+  return parseOperation('change',status,body);
+}
 const endpoints=new Set(['gateway_token.aspx','accgate.aspx','acsgate.aspx','gateway.aspx'].map(s=>base+s));
 /** P4-A bounded transport. No default fetch, no retries, credentials or raw logging. */
 export function makeTransport(fetchImpl: typeof fetch,timeoutMs=30000): ProviderTransport {

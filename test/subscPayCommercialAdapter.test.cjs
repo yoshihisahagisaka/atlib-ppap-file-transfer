@@ -194,3 +194,23 @@ test('PG connector uses bound parameters and autocommit; unknown claim releases 
  assert.deepEqual(calls[1].args,[key.organizationId,key.orderId,JSON.stringify(order),'test',null]);
  assert.ok(calls.every(x=>!/^BEGIN|^COMMIT/.test(x.sql)));
 });
+
+test('card replacement uses recurring acid in 3DS, same token/contact, no price/schedule changes and no live transport',async()=>{
+ const b={gid:'123',acid:'456'};
+ const auth=protocol.cardChangeAuthParams('123456',b,tok,email);
+ assert.deepEqual(auth,{aid:'123456',acid:'456',tkn:tok,em:email});
+ const req=protocol.cardChangeRequest('123456',b,tok,email,'Success');
+ assert.equal(req.url,'https://credit.j-payment.co.jp/gateway/accgate_token.aspx');
+ assert.equal(req.method,'POST');
+ assert.deepEqual(Object.fromEntries(new URLSearchParams(req.body)),{...auth,cmd:'1'});
+ for(const code of ['ER000','', 'success'])assert.throws(()=>protocol.cardChangeRequest('123456',b,tok,email,code));
+ for(const invalid of [{gid:'0',acid:'456'},{gid:'123',acid:'0'}])assert.throws(()=>protocol.cardChangeAuthParams('123456',invalid,tok,email));
+ assert.throws(()=>protocol.cardChangeAuthParams('123456',b,'bad token',email));
+ assert.throws(()=>protocol.cardChangeAuthParams('123456',b,tok,''));
+ assert.deepEqual(protocol.parseCardChange(200,'OK'),{status:'OPERATION_ACK',managementConfirmationRequired:true});
+ for(const value of ['ER001','<body>OK</body>','OK,extra',''])assert.equal(protocol.parseCardChange(200,value).status,'HOLD');
+ let calls=0;
+ const transport=protocol.makeTransport(async()=>{calls++;throw Error('UNEXPECTED')});
+ await assert.rejects(()=>transport(req),/ENDPOINT_DENIED/);
+ assert.equal(calls,0);
+});
