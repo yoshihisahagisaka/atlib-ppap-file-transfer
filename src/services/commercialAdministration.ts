@@ -172,7 +172,7 @@ export class CommercialAdministrationService {
       const approved = await client.query(`SELECT p.sender_limit,pr.rules,pr.channel,m.requires_eligibility FROM plan_versions p JOIN commercial_price_versions pr ON pr.price_version_id=$2 JOIN commercial_price_plans m ON m.plan_id=pr.channel WHERE p.plan_id=$1 AND p.version=$3`, [command.contract.technicalPlanId, command.contract.priceVersionId, command.contract.technicalPlanVersion]);
       const approvedRow = approved.rows[0];
       requireValue(approvedRow && Number(approvedRow.sender_limit) === command.contract.contractedSenderSeats, 'PLAN_SEAT_MISMATCH');
-      requireValue(Object.prototype.hasOwnProperty.call(command.contract.priceVersionId), 'PRICE_VERSION_NOT_APPROVED');
+      requireValue(approved.rows.length === 1 && approvedRow.rules != null && typeof approvedRow.requires_eligibility === 'boolean', 'PRICE_VERSION_NOT_APPROVED');
       const priceRuleId = command.contract.priceVersionId as CommercialPriceVersionId;
       const approvedPrice = previewCommercialMonthlyPrice(priceRuleId, command.contract.contractedSenderSeats, { rules:approvedRow.rules,eligibilityRequired:approvedRow.requires_eligibility as boolean,unSpecialEligibilityApproved: true });
       requireValue(approvedPrice.status === 'CALCULATED', 'PRICE_VERSION_NOT_APPROVED');
