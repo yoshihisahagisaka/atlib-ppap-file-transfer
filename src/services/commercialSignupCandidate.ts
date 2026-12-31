@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { canonicalSha256 } from './commercialAdministration';
 import { assertCustomerAdmin, AuthorizationDenied } from '../domain/tenantAuthorization';
-import { COMMERCIAL_PRICE_RULES, COMMERCIAL_PRICE_VERSION_IDS, previewCommercialMonthlyPrice, type CommercialPriceVersionId } from '../domain/commercialPricing';
+import { previewCommercialMonthlyPrice, type CommercialPriceVersionId } from '../domain/commercialPricing';
 import { identifier, requireValue, validatePlan, type UsagePlan } from '../domain/commercialUsage';
 import { type ExpectedPaymentOrder } from '../domain/commercialPayment';
 import { initialOrder, authParams, validateAmount } from '../lib/subscPayCommercialProtocol';
@@ -13,12 +13,11 @@ import type { SubscPayInitialCaptureCandidate, SubscPayVerifiedResultCandidate }
 
 type Initial = Extract<ExpectedPaymentOrder,{purpose:'initial_contract'}>;
 const hashText=(s:string)=>createHash('sha256').update(s,'utf8').digest('hex');
-const own=(o:object,k:string)=>Object.prototype.hasOwnProperty.call(o,k);
 const uuid=(s:string)=>typeof s==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s);
 export interface ApprovedSignupCommand {
   operationId:string; identityApprovalReference:string; paymentApprovalReference:string;
   organizationId:string; companyName:string; userId:string; subject:string; email:string;
-  priceVersionId:CommercialPriceVersionId; seats:number; planId:string; planVersion:string;
+  priceVersionId:CommercialPriceVersionId; salesChannelId?:string; seats:number; planId:string; planVersion:string;
   taxYen:number; expiresAt:number; termsVersion:string; termsText:string; termsSha256:string;
 }
 /** Called only by verified staff, not via customer route. Merchant + terms policy approved
@@ -33,7 +32,7 @@ export class StaffSignupCandidate {
     for(const x of [c.operationId,c.identityApprovalReference,c.paymentApprovalReference,c.planId,c.planVersion,c.termsVersion])identifier(x);
     requireValue(c.companyName.trim()===c.companyName&&c.companyName.length>0&&c.companyName.length<=200&&
       typeof c.termsText==='string'&&c.termsText.trim().length>0&&c.termsText.length<=12000&&hashText(c.termsText)===c.termsSha256,'APPROVED_TERMS_REQUIRED');
-    requireValue(own(COMMERCIAL_PRICE_RULES,c.priceVersionId)&&Number.isSafeInteger(c.seats)&&c.seats>=1&&c.seats<=50,'QUOTE_OR_PRICE_REQUIRED');
+    requireValue(/^[A-Za-z0-9_.:-]{1,160}$/.test(c.priceVersionId)&&Number.isSafeInteger(c.seats)&&c.seats>=1&&c.seats<=50,'QUOTE_OR_PRICE_REQUIRED');
     requireValue(Number.isSafeInteger(c.expiresAt),'ORDER_WINDOW_REQUIRED');
     const commandHash=canonicalSha256({...c,testMerchantId:this.testMerchantId,...(this.environment==='live'?{environment:'live'}:{})});
     const orderId='signup-'+hashText(c.operationId).slice(0,40);
@@ -72,16 +71,20 @@ export class StaffSignupCandidate {
       await db.query("INSERT INTO user_identities(issuer,subject,user_id,email) VALUES('https://accounts.google.com',$1,$2,$3)",[c.subject,c.userId,c.email]);
       await db.query("INSERT INTO memberships(organization_id,user_id,role,status,can_send) VALUES($1,$2,'admin','active',false)",[c.organizationId,c.userId]);
       await db.query('INSERT INTO commercial_identity_evidence_consumptions(approval_reference,organization_id,user_id,operation_id) VALUES($1,$2,$3,$4)',[c.identityApprovalReference,c.organizationId,c.userId,c.operationId]);
-      // Existing joint-purchase eligibility must already be explicitly approved.
-      // The ordinary initial enrollment never manufactures this evidence.
-      const eligibility=(await db.query(`SELECT revision,state,approval_reference FROM commercial_price_eligibility_events
-        WHERE organization_id=$1 AND channel='un_special' AND effective_from<=(clock_timestamp() AT TIME ZONE 'Asia/Tokyo')::date ORDER BY effective_from DESC,revision DESC LIMIT 1`,[c.organizationId])).rows[0];
-      const special=c.priceVersionId===COMMERCIAL_PRICE_VERSION_IDS.unSpecial;
+      // Channel and pricing are distinct master identities. The server selects approved rules.
+      if(c.salesChannelId!==undefined)identifier(c.salesChannelId);
+      const rules=(await db.query(`SELECT p.rules,p.channel,m.requires_eligibility,s.channel_id FROM commercial_price_versions p
+        JOIN commercial_price_plans m ON m.plan_id=p.channel
+        JOIN commercial_sales_channels s ON s.plan_id=p.channel AND s.channel_id=COALESCE($2,p.channel)
+        WHERE p.price_version_id=$1 AND p.effective_from<=(clock_timestamp() AT TIME ZONE 'Asia/Tokyo')::date
+        AND NOT EXISTS(SELECT 1 FROM commercial_price_versions x WHERE x.channel=p.channel AND x.effective_from>p.effective_from AND x.effective_from<=(clock_timestamp() AT TIME ZONE 'Asia/Tokyo')::date)`,[c.priceVersionId,c.salesChannelId??null])).rows[0];
+      requireValue(rules&&typeof rules.requires_eligibility==='boolean','PRICE_RULE_MISMATCH');
+      const special=rules.requires_eligibility===true;
+      const eligibility=special?(await db.query(`SELECT revision,state,approval_reference FROM commercial_price_eligibility_events
+        WHERE organization_id=$1 AND channel=$2 AND effective_from<=(clock_timestamp() AT TIME ZONE 'Asia/Tokyo')::date ORDER BY effective_from DESC,revision DESC LIMIT 1`,[c.organizationId,rules.channel])).rows[0]:null;
       requireValue(!special||eligibility?.state==='approved','ELIGIBILITY_NOT_APPROVED');
-      const price=previewCommercialMonthlyPrice(c.priceVersionId,c.seats,{unSpecialEligibilityApproved:special});
+      const price=previewCommercialMonthlyPrice(c.priceVersionId,c.seats,{rules:rules.rules,eligibilityRequired:special,unSpecialEligibilityApproved:special});
       requireValue(price.status==='CALCULATED','QUOTE_REQUIRED');
-      const rules=(await db.query(`SELECT rules FROM commercial_price_versions WHERE price_version_id=$1 AND effective_from<=(clock_timestamp() AT TIME ZONE 'Asia/Tokyo')::date`,[c.priceVersionId])).rows[0];
-      requireValue(rules&&canonicalSha256(rules.rules)===canonicalSha256(COMMERCIAL_PRICE_RULES[c.priceVersionId]),'PRICE_RULE_MISMATCH');
       const technical=(await db.query(`SELECT p.sender_limit,t.policy FROM plan_versions p JOIN commercial_technical_policy_versions t USING(plan_id,version)
         WHERE p.plan_id=$1 AND p.version=$2 AND t.effective_from<=(clock_timestamp() AT TIME ZONE 'Asia/Tokyo')::date`,[c.planId,c.planVersion])).rows[0];
       requireValue(technical&&Number(technical.sender_limit)===c.seats,'TECHNICAL_PLAN_MISMATCH');
@@ -91,7 +94,7 @@ export class StaffSignupCandidate {
       const order:Initial={organizationId:c.organizationId,orderId,bindingId,cod,provider:'subsc-pay',environment:this.environment,
         merchantId:this.testMerchantId,currency:'JPY',purpose:'initial_contract',recurringId:null,contractRevision:1,createdAt:now,expiresAt:c.expiresAt,
         subtotalYen:price.monthlySubtotalYen,taxYen:c.taxYen,totalYen:price.monthlySubtotalYen+c.taxYen,
-        priceVersionId:c.priceVersionId,contractedSenderSeats:c.seats,unSpecialEligibilityApproved:special,plan};
+        priceVersionId:c.priceVersionId,contractedSenderSeats:c.seats,unSpecialEligibilityApproved:special,salesChannelId:String(rules.channel_id),priceRules:rules.rules,eligibilityRequired:special,plan};
       validateAmount(order);initialOrder(order,c.email,now); // existing protocol validates price/capacity/email
       await db.query(`INSERT INTO commercial_prepaid_accounts(organization_id,binding_id,provider,environment,merchant_id,identity_approval_reference)
         VALUES($1,$2,'subsc-pay',$5,$3,$4)`,[c.organizationId,bindingId,this.testMerchantId,c.identityApprovalReference,this.environment]);

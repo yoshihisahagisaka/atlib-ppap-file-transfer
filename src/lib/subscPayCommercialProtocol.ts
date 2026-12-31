@@ -44,7 +44,7 @@ export function initialOrder(o: ExpectedPaymentOrder, email: string, now: number
     typeof email==='string' && email.length<=254 && /^[-+.a-zA-Z0-9_]+@[-.a-zA-Z0-9]+\.[a-zA-Z]{2,}$/.test(email),'ORDER_INVALID');
   validateAmount(o);
   const price=previewCommercialMonthlyPrice(o.priceVersionId,o.contractedSenderSeats,
-    {unSpecialEligibilityApproved:o.unSpecialEligibilityApproved===true});
+    {rules:o.priceRules,eligibilityRequired:o.eligibilityRequired,unSpecialEligibilityApproved:o.unSpecialEligibilityApproved===true});
   requireValue(price.status==='CALCULATED' && price.monthlySubtotalYen===o.subtotalYen &&
     price.fullMonthCapacityBytes===fullMonthCapacity(o.plan,o.contractedSenderSeats),'PAYMENT_CONTRACT_PRICE_MISMATCH');
   return Object.freeze({aid:o.merchantId,cod:o.cod,em:email,am:o.subtotalYen,tx:o.taxYen,sf:0,

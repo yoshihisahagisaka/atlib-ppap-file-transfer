@@ -5,11 +5,24 @@ export const COMMERCIAL_PRICE_VERSION_IDS = {
   unSpecial: 'issue-13-un-special-v1',
 } as const;
 
-export type CommercialPriceVersionId = typeof COMMERCIAL_PRICE_VERSION_IDS[keyof typeof COMMERCIAL_PRICE_VERSION_IDS];
+export type CommercialPriceVersionId = string;
+export interface CommercialPriceRules { lowerTierMax:10; lowerBaseYen:number; upperBaseYen:number; perSenderYen:number; quoteFrom:51 }
+export interface CommercialPricingOptions { rules?:unknown; eligibilityRequired?:boolean; unSpecialEligibilityApproved?:boolean }
 export const COMMERCIAL_PRICE_RULES = {
   [COMMERCIAL_PRICE_VERSION_IDS.general]: { lowerTierMax:10, lowerBaseYen:1500, upperBaseYen:3000, perSenderYen:300, quoteFrom:51 },
   [COMMERCIAL_PRICE_VERSION_IDS.unSpecial]: { lowerTierMax:10, lowerBaseYen:1200, upperBaseYen:2500, perSenderYen:200, quoteFrom:51 },
-} as const;
+} as const satisfies Record<string,CommercialPriceRules>;
+
+export function approvedCommercialRules(id:string,options:CommercialPricingOptions):CommercialPriceRules {
+  const old=Object.prototype.hasOwnProperty.call(COMMERCIAL_PRICE_RULES,id)?COMMERCIAL_PRICE_RULES[id as keyof typeof COMMERCIAL_PRICE_RULES]:undefined;
+  const r=(options.rules??old) as CommercialPriceRules|undefined;
+  if(!/^[A-Za-z0-9_.:-]{1,160}$/.test(id)||!r||typeof r!=='object'||Object.keys(r).length!==5||r.lowerTierMax!==10||r.quoteFrom!==51||
+    ![r.lowerBaseYen,r.upperBaseYen,r.perSenderYen].every(v=>Number.isSafeInteger(v)&&v>=0)||r.upperBaseYen<r.lowerBaseYen||r.lowerBaseYen+r.perSenderYen<=0||
+    r.upperBaseYen+50*r.perSenderYen>9090909||(!old&&typeof options.eligibilityRequired!=='boolean')||
+    (old&&(Object.keys(old) as (keyof CommercialPriceRules)[]).some(k=>old[k]!==r[k]))||
+    (old&&options.eligibilityRequired!==undefined&&options.eligibilityRequired!==(id===COMMERCIAL_PRICE_VERSION_IDS.unSpecial))) throw new CommercialPricingInputError('INVALID_PRICE_VERSION');
+  return r;
+}
 
 export type CommercialPricePreview =
   | { status: 'CALCULATED'; priceVersionId: CommercialPriceVersionId; contractedSenderSeats: number;
@@ -28,24 +41,22 @@ const FIVE_GB_BYTES = 5_000_000_000;
 export function previewCommercialMonthlyPrice(
   priceVersionId: CommercialPriceVersionId,
   contractedSenderSeats: number,
-  options: { unSpecialEligibilityApproved?: boolean } = {},
+  options: CommercialPricingOptions = {},
 ): CommercialPricePreview {
-  if (!Object.values(COMMERCIAL_PRICE_VERSION_IDS).includes(priceVersionId)) {
-    throw new CommercialPricingInputError('INVALID_PRICE_VERSION');
-  }
+  const rules=approvedCommercialRules(priceVersionId,options);
   if (!Number.isSafeInteger(contractedSenderSeats) || contractedSenderSeats <= 0) {
     throw new CommercialPricingInputError('INVALID_SENDER_SEATS');
   }
   if (contractedSenderSeats > Math.floor(Number.MAX_SAFE_INTEGER / FIVE_GB_BYTES)) {
     throw new CommercialPricingInputError('INVALID_SENDER_SEATS');
   }
-  if (priceVersionId === COMMERCIAL_PRICE_VERSION_IDS.unSpecial && options.unSpecialEligibilityApproved !== true) {
+  if ((options.eligibilityRequired ?? priceVersionId === COMMERCIAL_PRICE_VERSION_IDS.unSpecial) && options.unSpecialEligibilityApproved !== true) {
     throw new CommercialPricingInputError('ELIGIBILITY_NOT_APPROVED');
   }
   if (contractedSenderSeats > 50) {
     return { status: 'QUOTE_REQUIRED', priceVersionId, contractedSenderSeats };
   }
-  const rules=COMMERCIAL_PRICE_RULES[priceVersionId],lowerTier=contractedSenderSeats<=rules.lowerTierMax;
+  const lowerTier=contractedSenderSeats<=rules.lowerTierMax;
   const baseYen=lowerTier?rules.lowerBaseYen:rules.upperBaseYen,perSenderYen=rules.perSenderYen;
   const monthlySubtotalYen = baseYen + perSenderYen * contractedSenderSeats;
   const fullMonthCapacityBytes = FIVE_GB_BYTES * contractedSenderSeats;
@@ -82,7 +93,7 @@ function commercialChangeAmounts(subtotalYen: number): CommercialChangeAmounts {
 export function previewCommercialContractChange(input: {
   priceVersionId: CommercialPriceVersionId; currentSeats: number; requestedSeats: number;
   period: ContractPeriod; requestedAt: number;
-}, options: { unSpecialEligibilityApproved?: boolean } = {}): CommercialContractChangePreview {
+}, options: CommercialPricingOptions = {}): CommercialContractChangePreview {
   const { priceVersionId, currentSeats, requestedSeats, requestedAt } = input;
   const current = previewCommercialMonthlyPrice(priceVersionId, currentSeats, options);
   if (!Number.isSafeInteger(requestedSeats) || requestedSeats < 0) {

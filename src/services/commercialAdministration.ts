@@ -2,7 +2,7 @@ import { createHash } from 'crypto';
 import type { Allowance } from '../domain/commercialUsage';
 import { identifier, requireValue } from '../domain/commercialUsage';
 import { assertCustomerAdmin, type TenantContext, AuthorizationDenied } from '../domain/tenantAuthorization';
-import { previewCommercialMonthlyPrice, COMMERCIAL_PRICE_RULES, type CommercialPriceVersionId } from '../domain/commercialPricing';
+import { previewCommercialMonthlyPrice, type CommercialPriceVersionId } from '../domain/commercialPricing';
 import type { VerifiedIapGoogleIdentity } from '../lib/iapGoogleIdentity';
 import { PgCommercialUsageStore, type UsageSqlPool, type UsageSqlClient } from './pgCommercialUsageStore';
 import { CommercialUsageService } from './commercialUsageService';
@@ -28,7 +28,7 @@ export interface ContractProvisionCommand {
   initialAdmin: { userId: string; issuer: string; subject: string; email: string };
   contract: {
     revision: number; effectiveFrom: string; eventType: 'activated' | 'changed'; contractedSenderSeats: number;
-    priceVersionId: string; eligibilityRevision: number | null; eligibilityApprovalReference: string | null;
+    priceVersionId: string; salesChannelId?:string; eligibilityRevision: number | null; eligibilityApprovalReference: string | null;
     technicalPlanId: string; technicalPlanVersion: string; monthlySubtotalYen: number;
   };
   snapshot: {
@@ -40,7 +40,7 @@ export interface ContractProvisionCommand {
 
 export interface ContractScheduleCommand {
   operationId: string; approvalReference: string; canonicalSha256: string; organizationId: string;
-  contract: ContractProvisionCommand['contract'] | { revision: number; effectiveFrom: string; eventType: 'ended'; contractedSenderSeats: null; priceVersionId: null; eligibilityRevision: null; eligibilityApprovalReference: null; technicalPlanId: null; technicalPlanVersion: null; monthlySubtotalYen: null };
+  contract: ContractProvisionCommand['contract'] | { revision: number; effectiveFrom: string; eventType: 'ended'; contractedSenderSeats: null; priceVersionId: null; salesChannelId?:null; eligibilityRevision: null; eligibilityApprovalReference: null; technicalPlanId: null; technicalPlanVersion: null; monthlySubtotalYen: null };
   snapshot?: ContractProvisionCommand['snapshot'];
 }
 
@@ -134,6 +134,16 @@ async function currentSendingState(client: UsageSqlClient, organizationId: strin
 export class CommercialAdministrationService {
   constructor(private readonly pool: UsageSqlPool, private readonly store: PgCommercialUsageStore, private readonly usage: CommercialUsageService) {}
 
+  async registerCatalog(identity:VerifiedIapGoogleIdentity,command:Record<string,unknown>):Promise<'COMMITTED'|'ALREADY_COMMITTED'> {
+    const client=await this.pool.connect();
+    try {
+      const response=await client.query('SELECT commercial_staff_register_catalog($1,$2,$3::jsonb) AS status',[identity.issuer,identity.subject,JSON.stringify(command)]);
+      const status=response.rows[0]?.status;
+      if(response.rows.length!==1||(status!=='COMMITTED'&&status!=='ALREADY_COMMITTED'))throw Error('CATALOG_OUTCOME_UNKNOWN');
+      return status;
+    } finally { client.release(); }
+  }
+
   async provisionContract(identity: VerifiedIapGoogleIdentity, command: ContractProvisionCommand, jstToday: string, nowMs = Date.now()): Promise<'COMMITTED' | 'ALREADY_COMMITTED'> {
     identifier(command.operationId); identifier(command.organization.id);
     requireValue(contractCommandHash(command) === command.canonicalSha256, 'COMMAND_HASH_MISMATCH');
@@ -159,21 +169,20 @@ export class CommercialAdministrationService {
       await client.query(`INSERT INTO memberships(organization_id,user_id,role,status,can_send) VALUES($1,$2,'admin','active',false) ON CONFLICT DO NOTHING`, [command.organization.id, command.initialAdmin.userId]);
       const identityRows = await client.query(`SELECT 1 FROM user_identities i JOIN memberships m ON m.user_id=i.user_id JOIN users u ON u.id=i.user_id WHERE i.issuer=$1 AND i.subject=$2 AND i.user_id=$3 AND i.email=$4 AND m.organization_id=$5 AND m.role='admin' AND m.status='active' AND m.can_send=false AND u.status='active'`, [command.initialAdmin.issuer, command.initialAdmin.subject, command.initialAdmin.userId, command.initialAdmin.email, command.organization.id]);
       requireValue(identityRows.rows.length === 1, 'INITIAL_ADMIN_CONFLICT');
-      const approved = await client.query(`SELECT p.sender_limit,pr.rules FROM plan_versions p JOIN commercial_price_versions pr ON pr.price_version_id=$2 WHERE p.plan_id=$1 AND p.version=$3`, [command.contract.technicalPlanId, command.contract.priceVersionId, command.contract.technicalPlanVersion]);
+      const approved = await client.query(`SELECT p.sender_limit,pr.rules,pr.channel,m.requires_eligibility FROM plan_versions p JOIN commercial_price_versions pr ON pr.price_version_id=$2 JOIN commercial_price_plans m ON m.plan_id=pr.channel WHERE p.plan_id=$1 AND p.version=$3`, [command.contract.technicalPlanId, command.contract.priceVersionId, command.contract.technicalPlanVersion]);
       const approvedRow = approved.rows[0];
       requireValue(approvedRow && Number(approvedRow.sender_limit) === command.contract.contractedSenderSeats, 'PLAN_SEAT_MISMATCH');
-      requireValue(Object.prototype.hasOwnProperty.call(COMMERCIAL_PRICE_RULES, command.contract.priceVersionId), 'PRICE_VERSION_NOT_APPROVED');
+      requireValue(Object.prototype.hasOwnProperty.call(command.contract.priceVersionId), 'PRICE_VERSION_NOT_APPROVED');
       const priceRuleId = command.contract.priceVersionId as CommercialPriceVersionId;
-      requireValue(canonicalSha256(approvedRow.rules) === canonicalSha256(COMMERCIAL_PRICE_RULES[priceRuleId]), 'PRICE_RULE_MISMATCH');
-      const approvedPrice = previewCommercialMonthlyPrice(priceRuleId, command.contract.contractedSenderSeats, { unSpecialEligibilityApproved: true });
+      const approvedPrice = previewCommercialMonthlyPrice(priceRuleId, command.contract.contractedSenderSeats, { rules:approvedRow.rules,eligibilityRequired:approvedRow.requires_eligibility as boolean,unSpecialEligibilityApproved: true });
       requireValue(approvedPrice.status === 'CALCULATED', 'PRICE_VERSION_NOT_APPROVED');
-      const eligibility = command.contract.eligibilityRevision === null ? null : (await client.query(`SELECT state,approval_reference FROM commercial_price_eligibility_events WHERE organization_id=$1 AND channel='un_special' AND revision=$2`, [command.organization.id, command.contract.eligibilityRevision])).rows[0];
-      const price = previewCommercialMonthlyPrice(priceRuleId, command.contract.contractedSenderSeats, { unSpecialEligibilityApproved: eligibility?.state === 'approved' });
+      const eligibility = command.contract.eligibilityRevision === null ? null : (await client.query(`SELECT state,approval_reference FROM commercial_price_eligibility_events WHERE organization_id=$1 AND channel=$3 AND revision=$2`, [command.organization.id, command.contract.eligibilityRevision,approvedRow.channel])).rows[0];
+      const price = previewCommercialMonthlyPrice(priceRuleId, command.contract.contractedSenderSeats, { rules:approvedRow.rules,eligibilityRequired:approvedRow.requires_eligibility as boolean,unSpecialEligibilityApproved: eligibility?.state === 'approved' });
       requireValue(price.status === 'CALCULATED' && price.monthlySubtotalYen === command.contract.monthlySubtotalYen, 'CONTRACT_AMOUNT_MISMATCH');
       requireValue((command.contract.eligibilityApprovalReference ?? null) === (eligibility?.approval_reference ?? null), 'ELIGIBILITY_REFERENCE_MISMATCH');
       const active = await client.query(`SELECT count(*)::int AS count FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organization_id=$1 AND m.status='active' AND m.can_send=true AND u.status='active'`, [command.organization.id]);
       requireValue(Number(active.rows[0]?.count ?? 0) <= command.contract.contractedSenderSeats, 'ACTIVE_SENDERS_EXCEED_CONTRACT');
-      await client.query(`INSERT INTO commercial_contract_revisions(organization_id,revision,approval_reference,effective_from,event_type,contracted_sender_seats,price_version_id,eligibility_revision,technical_plan_id,technical_plan_version,monthly_subtotal_yen) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [command.organization.id, command.contract.revision, command.approvalReference, command.contract.effectiveFrom, command.contract.eventType, command.contract.contractedSenderSeats, command.contract.priceVersionId, command.contract.eligibilityRevision, command.contract.technicalPlanId, command.contract.technicalPlanVersion, command.contract.monthlySubtotalYen]);
+      await client.query(`INSERT INTO commercial_contract_revisions(organization_id,revision,approval_reference,effective_from,event_type,contracted_sender_seats,price_version_id,eligibility_revision,technical_plan_id,technical_plan_version,monthly_subtotal_yen,sales_channel_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, [command.organization.id, command.contract.revision, command.approvalReference, command.contract.effectiveFrom, command.contract.eventType, command.contract.contractedSenderSeats, command.contract.priceVersionId, command.contract.eligibilityRevision, command.contract.technicalPlanId, command.contract.technicalPlanVersion, command.contract.monthlySubtotalYen,command.contract.salesChannelId??null]);
       await client.query(`INSERT INTO commercial_entitlement_snapshots(organization_id,contract_revision,period_id,canonical_payload,canonical_sha256,source_order_id,source_revision,price_version_id,eligibility_approval_reference,effective_from,technical_plan_id,technical_plan_version,technical_policy,contracted_sender_seats,monthly_subtotal_yen,full_month_capacity_bytes) SELECT $1,$2,$3,$4::jsonb,encode(sha256(convert_to($4::jsonb::text,'UTF8')),'hex'),$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15`, [command.organization.id, command.contract.revision, command.snapshot.periodId, payload, command.snapshot.sourceOrderId, command.snapshot.sourceRevision, command.contract.priceVersionId, command.contract.eligibilityApprovalReference, command.contract.effectiveFrom, command.contract.technicalPlanId, command.contract.technicalPlanVersion, command.snapshot.technicalPolicy, command.contract.contractedSenderSeats, command.contract.monthlySubtotalYen, command.snapshot.fullMonthCapacityBytes]);
       await client.query(`INSERT INTO organization_plan_assignments(organization_id,plan_id,version) VALUES($1,$2,$3) ON CONFLICT(organization_id) DO UPDATE SET plan_id=EXCLUDED.plan_id,version=EXCLUDED.version`, [command.organization.id, command.contract.technicalPlanId, command.contract.technicalPlanVersion]);
       await this.usage.applyAllowanceInTransaction(identity.subject, command.allowance, tx);
@@ -196,7 +205,7 @@ export class CommercialAdministrationService {
       const old = await client.query(`SELECT organization_id,kind,canonical_sha256,actor_issuer,actor_subject FROM commercial_admin_operations WHERE operation_id=$1`, [command.operationId]);
       if (old.rows[0]) { const row=old.rows[0]; requireValue(row.organization_id===command.organizationId&&row.kind==='contract_schedule'&&row.canonical_sha256===command.canonicalSha256&&row.actor_issuer===identity.issuer&&row.actor_subject===identity.subject,'IDEMPOTENCY_CONFLICT'); return 'ALREADY_COMMITTED'; }
       const c=command.contract;
-      await client.query(`INSERT INTO commercial_contract_revisions(organization_id,revision,approval_reference,effective_from,event_type,contracted_sender_seats,price_version_id,eligibility_revision,technical_plan_id,technical_plan_version,monthly_subtotal_yen) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,[command.organizationId,c.revision,command.approvalReference,c.effectiveFrom,c.eventType,c.contractedSenderSeats,c.priceVersionId,c.eligibilityRevision,c.technicalPlanId,c.technicalPlanVersion,c.monthlySubtotalYen]);
+      await client.query(`INSERT INTO commercial_contract_revisions(organization_id,revision,approval_reference,effective_from,event_type,contracted_sender_seats,price_version_id,eligibility_revision,technical_plan_id,technical_plan_version,monthly_subtotal_yen,sales_channel_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,[command.organizationId,c.revision,command.approvalReference,c.effectiveFrom,c.eventType,c.contractedSenderSeats,c.priceVersionId,c.eligibilityRevision,c.technicalPlanId,c.technicalPlanVersion,c.monthlySubtotalYen,c.salesChannelId??null]);
       if(command.snapshot && c.eventType!=='ended') {
         const payload={organizationId:command.organizationId,contractRevision:c.revision,periodId:command.snapshot.periodId,sourceOrderId:command.snapshot.sourceOrderId,sourceRevision:command.snapshot.sourceRevision,priceVersionId:c.priceVersionId,eligibilityApprovalReference:c.eligibilityApprovalReference,effectiveFrom:c.effectiveFrom,technicalPlanId:c.technicalPlanId,technicalPlanVersion:c.technicalPlanVersion,technicalPolicy:command.snapshot.technicalPolicy,contractedSenderSeats:c.contractedSenderSeats,monthlySubtotalYen:c.monthlySubtotalYen,fullMonthCapacityBytes:command.snapshot.fullMonthCapacityBytes};
         requireValue(canonicalSha256(payload)===canonicalSha256(command.snapshot.canonicalPayload),'SNAPSHOT_PAYLOAD_MISMATCH');

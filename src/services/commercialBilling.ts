@@ -1,6 +1,6 @@
 import type { UsageSqlPool, UsageSqlClient } from './pgCommercialUsageStore';
 import type { VerifiedIapGoogleIdentity } from '../lib/iapGoogleIdentity';
-import { previewCommercialMonthlyPrice, type CommercialPriceVersionId, COMMERCIAL_PRICE_RULES } from '../domain/commercialPricing';
+import { previewCommercialMonthlyPrice, type CommercialPriceVersionId } from '../domain/commercialPricing';
 import { AuthorizationDenied } from '../domain/tenantAuthorization';
 import { canonicalSha256 } from './commercialAdministration';
 
@@ -17,12 +17,11 @@ export interface BillingPreview {
 }
 
 async function previewIn(client: UsageSqlClient, organizationId: string, billingMonth: string): Promise<BillingPreview> {
-  const result = await client.query(`SELECT cr.revision,cr.event_type,cr.price_version_id,cr.contracted_sender_seats,cr.monthly_subtotal_yen,p.rules FROM commercial_contract_revisions cr LEFT JOIN commercial_price_versions p ON p.price_version_id=cr.price_version_id WHERE cr.organization_id=$1 AND cr.effective_from<($2::date+INTERVAL '1 month') AND NOT EXISTS(SELECT 1 FROM commercial_contract_schedule_cancellations x WHERE x.organization_id=cr.organization_id AND x.contract_revision=cr.revision) ORDER BY cr.effective_from DESC,cr.revision DESC LIMIT 1`, [organizationId, billingMonth]);
+  const result = await client.query(`SELECT cr.revision,cr.event_type,cr.price_version_id,cr.contracted_sender_seats,cr.monthly_subtotal_yen,p.rules,mp.requires_eligibility FROM commercial_contract_revisions cr LEFT JOIN commercial_price_versions p ON p.price_version_id=cr.price_version_id LEFT JOIN commercial_price_plans mp ON mp.plan_id=p.channel WHERE cr.organization_id=$1 AND cr.effective_from<($2::date+INTERVAL '1 month') AND NOT EXISTS(SELECT 1 FROM commercial_contract_schedule_cancellations x WHERE x.organization_id=cr.organization_id AND x.contract_revision=cr.revision) ORDER BY cr.effective_from DESC,cr.revision DESC LIMIT 1`, [organizationId, billingMonth]);
   const row = result.rows[0];
   if (!row || row.event_type === 'ended') throw new Error('BILLING_CONTRACT_NOT_FOUND');
   const priceVersionId = String(row.price_version_id) as CommercialPriceVersionId;
-  if (canonicalSha256(row.rules) !== canonicalSha256(COMMERCIAL_PRICE_RULES[priceVersionId])) throw new Error('PRICE_RULE_MISMATCH');
-  const value = previewCommercialMonthlyPrice(priceVersionId, Number(row.contracted_sender_seats), { unSpecialEligibilityApproved: true });
+  const value = previewCommercialMonthlyPrice(priceVersionId, Number(row.contracted_sender_seats), { rules:row.rules,eligibilityRequired:row.requires_eligibility as boolean,unSpecialEligibilityApproved: true });
   if (value.status !== 'CALCULATED' || value.monthlySubtotalYen !== Number(row.monthly_subtotal_yen)) throw new Error('BILLING_AMOUNT_MISMATCH');
   return { organizationId, billingMonth, contractRevision: Number(row.revision), priceVersionId, contractedSenderSeats: Number(row.contracted_sender_seats), subtotalYen: value.monthlySubtotalYen, taxExcluded: true, prorationApplied: false };
 }

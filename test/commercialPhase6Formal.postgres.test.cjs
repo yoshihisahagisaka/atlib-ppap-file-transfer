@@ -41,11 +41,21 @@ test('isolated PG17 formal: live-shaped mock ACK/HOLD, administrator confirmatio
  // Reuse the previously verified commercial signup/paid entitlement writer to seed a paid 1-seat tenant.
  // No prior test suite or provider interaction.
  await q("INSERT INTO staff_principals(issuer,subject,status) VALUES($1,$2,'active')",[issuer,staffSubject]);
- for(const p of ['organizations:write','contracts:write'])await q('INSERT INTO staff_principal_permissions(issuer,subject,permission) VALUES($1,$2,$3)',[issuer,staffSubject,p]);
+ for(const p of ['organizations:write','contracts:write','dashboard:read','billing:preview'])await q('INSERT INTO staff_principal_permissions(issuer,subject,permission) VALUES($1,$2,$3)',[issuer,staffSubject,p]);
  await q('INSERT INTO plan_versions(plan_id,version,sender_limit) VALUES($1,$2,1)',[plan.id,plan.version]);
  await q("INSERT INTO commercial_technical_policy_versions(plan_id,version,policy,policy_sha256,approval_reference,effective_from) VALUES($1,$2,$3::jsonb,encode(sha256(convert_to($3::jsonb::text,'UTF8')),'hex'),'phase5e-invite-policy',(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Tokyo')::date)",[plan.id,plan.version,plan]);
  await q("INSERT INTO commercial_price_versions(price_version_id,channel,currency,tax_treatment,approved_reference,approved_at,effective_from,rules,rules_sha256) VALUES('issue-13-general-v1','general','JPY','tax_exclusive','issue-13',now(),(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Tokyo')::date,$1::jsonb,encode(sha256(convert_to($1::jsonb::text,'UTF8')),'hex'))",[COMMERCIAL_PRICE_RULES['issue-13-general-v1']]);
- const cmd={operationId:'p5f-receipt-reg',identityApprovalReference:'p5f-receipt-identity',paymentApprovalReference:'p5f-receipt-pay',organizationId:org,companyName:'Synthetic receipt tenant',userId:adminUser,subject,email,priceVersionId:'issue-13-general-v1',seats:1,planId:plan.id,planVersion:plan.version,taxYen:180,expiresAt:Date.now()+300000,termsVersion:'fixture-v1',termsText:terms,termsSha256:termsHash};
+ const catalogCommand={kind:'channel',id:'fixture-referral',displayName:'Synthetic referral',planId:'general',approvalReference:'catalog-fixture'};
+ const register=(pool,command)=>pool.query('SELECT commercial_staff_register_catalog($1,$2,$3::jsonb) status',[issuer,staffSubject,JSON.stringify(command)]);
+ assert.equal((await register(staff,catalogCommand)).rows[0].status,'COMMITTED');
+ assert.equal((await register(staff,catalogCommand)).rows[0].status,'ALREADY_COMMITTED');
+ await assert.rejects(register(staff,{...catalogCommand,displayName:'Tampered'}),e=>e.code==='23514');
+ await acl(register(read,catalogCommand));
+ const newPlan={kind:'plan_version',id:'fixture-discount',displayName:'Synthetic discount',approvalReference:'catalog-fixture',priceVersionId:'fixture-discount-v1',requiresEligibility:true,effectiveFrom:contractLocalDate(Date.now()),rules:{lowerTierMax:10,quoteFrom:51,lowerBaseYen:1300,upperBaseYen:2600,perSenderYen:250}};
+ assert.equal((await register(staff,newPlan)).rows[0].status,'COMMITTED');
+ await assert.rejects(register(staff,{...newPlan,priceVersionId:'fixture-bad',rules:{...newPlan.rules,perSenderYen:-1}}),e=>e.code==='23514');
+ await acl(staff.query("UPDATE commercial_sales_channels SET display_name='invalid'"));
+ const cmd={operationId:'p5f-receipt-reg',identityApprovalReference:'p5f-receipt-identity',paymentApprovalReference:'p5f-receipt-pay',organizationId:org,companyName:'Synthetic receipt tenant',userId:adminUser,subject,email,priceVersionId:'issue-13-general-v1',salesChannelId:'fixture-referral',seats:1,planId:plan.id,planVersion:plan.version,taxYen:180,expiresAt:Date.now()+300000,termsVersion:'fixture-v1',termsText:terms,termsSha256:termsHash};
  await q("INSERT INTO commercial_identity_approval_evidence(approval_reference,organization_id,operation_id,user_id,issuer,subject,email,state,approved_at) VALUES($1,$2,$3,$4,$5,$6,$7,'approved',now())",[cmd.identityApprovalReference,org,cmd.operationId,adminUser,issuer,subject,email]);
  const issued=await new StaffSignupCandidate(staff,'123456','live').enroll({issuer,subject:staffSubject},cmd);
  const repo=new CommercialIdentityRepository(read),principal=await repo.resolve(ident(email,subject));
@@ -145,6 +155,12 @@ test('isolated PG17 formal: live-shaped mock ACK/HOLD, administrator confirmatio
  await assert.rejects(q("DELETE FROM commercial_receipt_documents WHERE receipt_id=$1",[id]),e=>e.code==='23514');
  assert.equal((await q('SELECT count(*)::int n FROM commercial_payment_captures WHERE organization_id=$1',[org])).rows[0].n,1);
  assert.equal((await q('SELECT count(*)::int n FROM commercial_receipt_documents WHERE organization_id=$1',[org])).rows[0].n,1);
- assert.equal((await q('SELECT count(*)::int n FROM schema_migrations')).rows[0].n,21);
+ const channel=(await q('SELECT sales_channel_id FROM commercial_contract_revisions WHERE organization_id=$1 AND revision=1',[org])).rows[0];
+ assert.equal(channel.sales_channel_id,'fixture-referral');
+ const dashboard=(await q("SELECT commercial_staff_dashboard($1,$2,date_trunc('month',CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Tokyo')::date) value",[issuer,staffSubject])).rows[0].value;
+ const referral=dashboard.revenueByChannel.find(x=>x.channelId==='fixture-referral');
+ assert.equal(referral.estimated,'1800');assert.equal(referral.captured,'1800');assert.equal(referral.activeContracts,'1');
+ assert.equal(dashboard.revenueByChannel.find(x=>x.channelId==='general').estimated,'0');
+ assert.equal((await q('SELECT count(*)::int n FROM schema_migrations')).rows[0].n,22);
  }finally{await Promise.all(Object.values(pools).map(p=>p.end()));}
 });

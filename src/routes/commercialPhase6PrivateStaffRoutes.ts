@@ -2,7 +2,7 @@ import {Router} from 'express';
 import {z} from 'zod';
 import {staffAuthentication} from './commercialStaffRoutes';
 import {asyncRoute} from '../lib/asyncRoute';
-import {COMMERCIAL_PRICE_VERSION_IDS} from '../domain/commercialPricing';
+
 import {StaffSignupCandidate} from '../services/commercialSignupCandidate';
 import {StaffReceiptCandidate} from '../services/commercialReceiptCandidate';
 import {receiptApprovalSchema} from '../services/commercialReceiptPdf';
@@ -13,7 +13,8 @@ const signup=z.object({
   operationId:id,identityApprovalReference:id,paymentApprovalReference:id,
   organizationId:z.string().uuid(),companyName:z.string().min(1).max(200),
   userId:z.string().uuid(),subject:z.string().regex(/^\d{1,255}$/),email:z.string().email().max(254),
-  priceVersionId:z.enum([COMMERCIAL_PRICE_VERSION_IDS.general,COMMERCIAL_PRICE_VERSION_IDS.unSpecial]),
+  priceVersionId:z.string().regex(/^[A-Za-z0-9_.:-]{1,160}$/),
+  salesChannelId:id.optional(),
   seats:z.number().int().min(1).max(50),planId:id,planVersion:id,
   taxYen:z.number().int().nonnegative().max(9999999),expiresAt:z.number().int().safe(),
   termsVersion:id,termsText:z.string().min(1).max(12000),termsSha256:z.string().regex(/^[a-f0-9]{64}$/)

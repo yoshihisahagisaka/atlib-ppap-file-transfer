@@ -3,12 +3,12 @@ import type { SendPrincipal } from './commercialIdentity';
 import { assertCustomerAdmin, AuthorizationDenied } from '../domain/tenantAuthorization';
 import { identifier, requireValue } from '../domain/commercialUsage';
 import { canonicalSha256 } from './commercialAdministration';
-import { COMMERCIAL_PRICE_RULES, previewCommercialMonthlyPrice, previewCommercialContractChange } from '../domain/commercialPricing';
+import { approvedCommercialRules, previewCommercialMonthlyPrice, previewCommercialContractChange } from '../domain/commercialPricing';
 import type { CommercialPriceVersionId, CommercialContractChangePreview } from '../domain/commercialPricing';
 import type { ContractPeriod } from '../domain/commercialContractPeriod';
 
 type ChangeContext = {status:'READY'; currentSeats:number; monthlySubtotalYen:number;
-  priceVersionId:CommercialPriceVersionId; rules:unknown; unSpecialEligibilityApproved:boolean;
+  priceVersionId:CommercialPriceVersionId; rules:unknown; eligibilityRequired?:boolean; unSpecialEligibilityApproved:boolean;
   period:ContractPeriod; requestedAt:number} | {status:'UNAVAILABLE'};
 type ChangeQuote = CommercialContractChangePreview | {status:'UNAVAILABLE'};
 
@@ -38,10 +38,11 @@ export class CommercialCustomerCandidate {
     const context=await this.read(actor,'SELECT commercial_customer_contract_change_context($1,$2) AS value') as ChangeContext;
     if(context?.status==='UNAVAILABLE')return {status:'UNAVAILABLE'};
     requireValue(context?.status==='READY','CHANGE_CONTEXT_INVALID');
-    const options={unSpecialEligibilityApproved:context.unSpecialEligibilityApproved===true};
+    const options={rules:context.rules,eligibilityRequired:context.eligibilityRequired,unSpecialEligibilityApproved:context.unSpecialEligibilityApproved===true};
+    try{approvedCommercialRules(context.priceVersionId,options);}catch{throw Error('CONTRACT_PRICE_MISMATCH');}
     const price=previewCommercialMonthlyPrice(context.priceVersionId,context.currentSeats,options);
     requireValue(price.status==='CALCULATED'&&price.monthlySubtotalYen===context.monthlySubtotalYen&&
-      context.rules!=null&&canonicalSha256(context.rules)===canonicalSha256(COMMERCIAL_PRICE_RULES[context.priceVersionId]),'CONTRACT_PRICE_MISMATCH');
+      context.rules!=null,'CONTRACT_PRICE_MISMATCH');
     return previewCommercialContractChange({priceVersionId:context.priceVersionId,currentSeats:context.currentSeats,
       requestedSeats,period:context.period,requestedAt:context.requestedAt},options);
   }

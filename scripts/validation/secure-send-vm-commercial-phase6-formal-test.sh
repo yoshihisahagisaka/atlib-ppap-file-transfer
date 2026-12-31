@@ -57,6 +57,14 @@ ledger="$quote_ledger"
 apply_candidate 022_commercial_contract_change_quote.sql "$quote_sql"
 [[ "$(db -c 'SELECT filename FROM schema_migrations ORDER BY filename')" == "$(cat "$ledger")" ]] || stop QUOTE_LEDGER_EXACT
 [[ "$(protected_counts)" == "$protected_before" ]] || stop QUOTE_PROTECTED_COUNTS_CHANGED
+catalog_sql=docs/commercial-phase6-forward/023_commercial_sales_catalog.sql
+echo "102b395b7086bfd5751128b1e11d5f27210e362cb9f19e02c6c27804aa992c1e  $catalog_sql" | sha256sum -c - || stop CATALOG_SOURCE_SHA
+catalog_ledger="$bundle/catalog-ledger.txt"
+{ cat "$ledger"; printf '%s\n' 023_commercial_sales_catalog.sql; } > "$catalog_ledger"
+ledger="$catalog_ledger"
+apply_candidate 023_commercial_sales_catalog.sql "$catalog_sql"
+[[ "$(db -c 'SELECT filename FROM schema_migrations ORDER BY filename')" == "$(cat "$ledger")" ]] || stop CATALOG_LEDGER_EXACT
+[[ "$(protected_counts)" == "$protected_before" ]] || stop CATALOG_PROTECTED_COUNTS_CHANGED
 echo PHASE6_PRIVATE_SCHEMA_ACL=PASS
 # Passwordless LOGIN is restricted to the existing disposable PG17 network.
 # No cloud DB role, Secret, IAM or real provider access.
@@ -69,7 +77,7 @@ sudo -n docker run --rm --pull never --network "$network" --user "$(id -u):$(id 
   -e SECURE_SEND_PAYMENT_PG_URL="postgres://commercial_payment_writer@${postgres}:5432/secure_send_staging" \
   -e SECURE_SEND_CONNECTOR_PG_URL="postgres://commercial_payment_connector@${postgres}:5432/secure_send_staging" \
   -e SECURE_SEND_RECEIPT_PG_URL="postgres://commercial_receipt_writer@${postgres}:5432/secure_send_staging" \
-  "$NODE_IMAGE" bash -euc 'mkdir /tmp/work;cp -a /workspace/. /tmp/work/;cd /tmp/work;[[ "$(node -p "process.versions.node.split(\".\")[0]")" == 24 ]];npm ci --ignore-scripts >/dev/null;npm run typecheck:commercial;npm run build;NODE_ENV=test node --test test/commercialPhase6Formal.test.cjs test/commercialPhase6Formal.postgres.test.cjs test/commercialReceiptCandidate.test.cjs'
+  "$NODE_IMAGE" bash -euc 'mkdir /tmp/work;cp -a /workspace/. /tmp/work/;cd /tmp/work;[[ "$(node -p "process.versions.node.split(\".\")[0]")" == 24 ]];npm ci --ignore-scripts >/dev/null;npm run typecheck:commercial;npm run build;NODE_ENV=test node --test test/commercialPhase6Formal.test.cjs test/commercialPhase6Formal.postgres.test.cjs test/commercialReceiptCandidate.test.cjs test/commercialPricing.test.cjs test/commercialPayment.test.cjs test/commercialPhase4c.test.cjs'
 boot -c 'ALTER ROLE commercial_payment_writer NOLOGIN; ALTER ROLE commercial_payment_connector NOLOGIN; ALTER ROLE commercial_receipt_writer NOLOGIN; REVOKE CONNECT ON DATABASE secure_send_staging FROM commercial_payment_writer,commercial_payment_connector,commercial_receipt_writer;'
 [[ "$(db -c "SELECT count(*) FROM pg_roles WHERE rolname IN('commercial_payment_writer','commercial_payment_connector','commercial_receipt_writer') AND NOT rolcanlogin")" == 3 ]] || stop ROLE_LOGIN_REMAINS
 [[ "$(db -c 'SELECT filename FROM schema_migrations ORDER BY filename')" == "$(cat "$ledger")" ]] || stop FINAL_LEDGER

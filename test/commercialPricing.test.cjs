@@ -93,3 +93,19 @@ test('seat change preserves eligibility and individual quotes; invalid seats and
   for(const v of [-1,1.5,NaN,Number.MAX_SAFE_INTEGER]) assert.throws(()=>change(p,1,v,at),/INVALID_SENDER_SEATS/);
   assert.throws(()=>change({...p,endsAt:p.endsAt+1},1,2,at),/CONTRACT_PERIOD_BOUNDARY_MISMATCH/);
 });
+
+test('catalog pricing uses trusted approved version rules, not a name or hardcoded channel',()=>{
+ const id='catalog-partner-v1',rules={lowerTierMax:10,lowerBaseYen:1300,upperBaseYen:2600,perSenderYen:250,quoteFrom:51};
+ const options={rules,eligibilityRequired:true,unSpecialEligibilityApproved:true};
+ assert.equal(calculated(id,1,options).monthlySubtotalYen,1550);
+ assert.equal(calculated(id,11,options).monthlySubtotalYen,5350);
+ assert.equal(calculated(id,51,options).status,'QUOTE_REQUIRED');
+ assert.throws(()=>calculated(id,1,{rules}),/INVALID_PRICE_VERSION/);
+ assert.throws(()=>calculated(id,1,{rules,eligibilityRequired:true}),/ELIGIBILITY_NOT_APPROVED/);
+ for(const bad of [{...rules,upperBaseYen:1000},{...rules,perSenderYen:-1},{...rules,quoteFrom:60},{...rules,perSenderYen:9999999},{...rules,extra:1}])
+  assert.throws(()=>calculated(id,1,{...options,rules:bad}),/INVALID_PRICE_VERSION/);
+ assert.throws(()=>calculated(general,1,options),/INVALID_PRICE_VERSION/);
+ const result=change(period('2027-03-01'),1,2,'2027-03-16T00:00:00+09:00',id,options);
+ assert.equal(result.dueNow.subtotalYen,Math.floor(250*16/31));
+ assert.equal(result.nextRecurring.totalYen,1980);
+});

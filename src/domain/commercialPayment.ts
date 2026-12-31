@@ -19,6 +19,7 @@ interface OrderBase extends PaymentScope, PaymentAmounts {
 type BaseContractTerms = {
   readonly priceVersionId: CommercialPriceVersionId; readonly contractedSenderSeats: number;
   readonly unSpecialEligibilityApproved: boolean; readonly plan: UsagePlan;
+  readonly salesChannelId?:string; readonly priceRules?:unknown; readonly eligibilityRequired?:boolean;
 };
 export type ExpectedPaymentOrder = OrderBase & (
   | (BaseContractTerms & { readonly purpose: 'initial_contract'; readonly recurringId: null; readonly bindingId: string })
@@ -83,7 +84,7 @@ export function decidePaymentApplication(order: ExpectedPaymentOrder, payment: V
   if (order.purpose === 'renewal') {
     requireValue(typeof order.recurringId === 'string' && order.recurringId === payment.recurringId && p.sequence > 1, 'PAYMENT_RECURRING_MISMATCH');
   }
-  const price = previewCommercialMonthlyPrice(order.priceVersionId, order.contractedSenderSeats, { unSpecialEligibilityApproved: order.unSpecialEligibilityApproved === true });
+  const price = previewCommercialMonthlyPrice(order.priceVersionId, order.contractedSenderSeats, { rules:order.priceRules,eligibilityRequired:order.eligibilityRequired,unSpecialEligibilityApproved: order.unSpecialEligibilityApproved === true });
   requireValue(price.status === 'CALCULATED' && price.monthlySubtotalYen === order.subtotalYen, 'PAYMENT_CONTRACT_PRICE_MISMATCH');
   requireValue(fullMonthCapacity(order.plan, order.contractedSenderSeats) === price.fullMonthCapacityBytes, 'PAYMENT_PLAN_CAPACITY_MISMATCH');
   const allowance: Allowance = {
