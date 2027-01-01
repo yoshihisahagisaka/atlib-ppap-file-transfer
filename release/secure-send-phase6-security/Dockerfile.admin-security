@@ -1,0 +1,47 @@
+# Phase 6 Admin security overlay. Reuses Sales Tools PR174 exact-package delta.
+FROM asia-northeast1-docker.pkg.dev/atlib-secure-send-stg/secure-send-stg/secure-send-admin@sha256:7beacc078c4de212803591c6f6715fdd3e2363c60af0d4a6524d073a85e7c0f6 AS runtime
+ARG SOURCE_REVISION
+LABEL org.opencontainers.image.revision=$SOURCE_REVISION
+USER root
+RUN set -eu; \
+    export LC_ALL=C; \
+    uold='2.38.1-5+deb12u3'; unew='2.38.1-5+deb12u4'; \
+    sold='1:4.13+dfsg1-1+deb12u2'; snew='1:4.13.1+dfsg1-0+deb12u1'; \
+    w="$(mktemp -d)"; \
+    trap 'rm -rf -- "$w"' EXIT; \
+    fmt='${Package}\t${Architecture}\t${Version}\t${source:Package}\t${Status}\n'; \
+    dpkg-query -W -f="$fmt" > "$w/before"; \
+    awk -F '\t' -v OFS='\t' -v uold="$uold" -v unew="$unew" -v sold="$sold" -v snew="$snew" ' \
+      BEGIN { split("bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 mount util-linux util-linux-extra",a," "); for(i in a) u[a[i]]=1; s["login"]=1; s["passwd"]=1 } \
+      $4=="util-linux" || $4=="shadow" { \
+        if ($2!="amd64" || $5!="install ok installed" || ++seen[$1]!=1) { bad=1; exit 1 } \
+        if ($4=="util-linux" && ($1 in u)) { \
+          e=($1=="bsdutils"?"1:":""); if($3!=e uold) { bad=1; exit 1 }; $3=e unew \
+        } else if ($4=="shadow" && ($1 in s) && $3==sold) { $3=snew } \
+        else { bad=1; exit 1 } \
+      } \
+      { print } \
+      END { for(n in u) if(seen[n]!=1) bad=1; for(n in s) if(seen[n]!=1) bad=1; if(bad) exit 1 }' "$w/before" > "$w/expected"; \
+    snapshot_accounts() { for f in /etc/passwd /etc/group /etc/shadow /etc/gshadow; do \
+      if [ -e "$f" ]; then sha256sum "$f"; else printf "ABSENT %s\n" "$f"; fi; done; }; \
+    snapshot_accounts > "$w/accounts"; \
+    set -- "bsdutils=1:$unew" "libblkid1=$unew" "libmount1=$unew" "libsmartcols1=$unew" \
+      "libuuid1=$unew" "mount=$unew" "util-linux=$unew" "util-linux-extra=$unew" "login=$snew" "passwd=$snew"; \
+    apt-get update; \
+    apt-get -s --no-install-recommends --only-upgrade --no-remove install "$@" > "$w/plan"; \
+    cat "$w/plan"; \
+    awk ' \
+      BEGIN { split("bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 mount util-linux util-linux-extra login passwd",a," "); for(i in a) allow[a[i]]=1 } \
+      /^(Remv|Purg) / { bad=1; exit 1 } \
+      /^Inst / { n=$2; sub(/:amd64$/,"",n); if(!(n in allow)||++seen[n]!=1) { bad=1; exit 1 } } \
+      END { for(n in allow) if(seen[n]!=1) bad=1; if(bad) exit 1 }' "$w/plan"; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends --only-upgrade --no-remove install "$@"; \
+    dpkg-query -W -f="$fmt" > "$w/after"; \
+    sort "$w/expected" > "$w/expected.sorted"; \
+    sort "$w/after" > "$w/after.sorted"; \
+    diff -u "$w/expected.sorted" "$w/after.sorted"; \
+    snapshot_accounts > "$w/accounts.after"; \
+    cmp -s "$w/accounts" "$w/accounts.after"; \
+    rm -rf /var/lib/apt/lists/*; \
+    printf 'PHASE6_ADMIN_EXACT_10_PACKAGE_DELTA=PASS\n'
+USER node

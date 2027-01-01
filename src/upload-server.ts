@@ -17,6 +17,11 @@ import { createTransferGroupRouter } from './routes/transferGroupRoutes';
 import { createAuditLogRouter } from './routes/auditLogRoutes';
 import { mountStagingIdentityObservation } from './routes/stagingIdentityObservationRoutes';
 import { Pool } from 'pg';
+import {openPhase6Pool,phase6PrivateEnabled,phase6Merchant,phase6PrivateOrganization,phase6Required,privateSdkPolicy} from './commercialPhase6Runtime';
+import {PgSignupCheckoutStore,SignupCheckoutCandidate} from './services/commercialSignupCandidate';
+import {PgSubscPayAttemptStore,SubscPayInitialCaptureCandidate} from './services/subscPayCommercialAdapter';
+import {makeTransport} from './lib/subscPayCommercialProtocol';
+import { privateManagementEnabled, assertPrivateManagementDatabase } from './commercialPhase6PrivateManagement';
 
 async function customerAdminPool(): Promise<Pool|undefined> {
   if (process.env.SECURE_SEND_CUSTOMER_ADMIN_ENABLED !== 'enabled') return undefined;
@@ -44,6 +49,18 @@ async function main(): Promise<void> {
 
   const pool = createPool(config);
   const customerWritePool = config.commercial ? await customerAdminPool() : undefined;
+  const managementEnabled = privateManagementEnabled(process.env.SECURE_SEND_CUSTOMER_MANAGEMENT_ENABLED, config, !!customerWritePool);
+  if (managementEnabled) await assertPrivateManagementDatabase(pool, customerWritePool!);
+  const liveEnabled=phase6PrivateEnabled();
+  if(liveEnabled&&(!managementEnabled||!customerWritePool||!config.commercial))throw Error('PHASE6_PRIVATE_MANAGEMENT_REQUIRED');
+  const merchant=liveEnabled?phase6Merchant():undefined;
+  const sdk=liveEnabled?privateSdkPolicy(phase6Required('SECURE_SEND_PHASE6_SDK_POLICY')):undefined;
+  const connector=liveEnabled?await openPhase6Pool('CONNECTOR'):undefined;
+  const live=connector&&merchant&&sdk&&customerWritePool?{
+    signup:new SignupCheckoutCandidate(new PgSignupCheckoutStore(customerWritePool,merchant),
+      new SubscPayInitialCaptureCandidate(new PgSubscPayAttemptStore(connector,merchant),makeTransport(fetch),Date.now,merchant),
+      null,Date.now,merchant),sdk,organizationId:phase6PrivateOrganization()
+  }:undefined;
   const transferRepo = new TransferRepo(pool);
   const transferGroupRepo = new TransferGroupRepo(pool);
   const auditLogRepo = new AuditLogRepo(pool);
@@ -62,7 +79,7 @@ async function main(): Promise<void> {
   mountStagingIdentityObservation(app, config.stagingIdentityObservation);
 
   if (config.commercial) {
-    mountCommercialUpload(app,pool,storageService,auditLogRepo,config,logger,customerWritePool);
+    mountCommercialUpload(app,pool,storageService,auditLogRepo,config,logger,customerWritePool,managementEnabled,undefined,live);
   } else {
   app.use(createIapAuthMiddleware(config.iapAudiences, config.nodeEnv, logger));
   app.use('/api/transfers', createRateLimiter({ windowMs: 60 * 1000, maxRequests: 30 }));
@@ -87,13 +104,14 @@ async function main(): Promise<void> {
     app.use(express.static(path.join(__dirname, '../public/upload')));
   }
 
-  app.listen(config.port, () => {
+  const server=app.listen(config.port, () => {
     logger.info(`ppap-file-transfer upload-service listening on :${config.port}`);
   });
+  if(connector){const close=async()=>{server.close();await Promise.all([pool.end(),customerWritePool?.end(),connector.end()]);};process.once('SIGTERM',()=>void close());process.once('SIGINT',()=>void close());}
 }
 
 main().catch((err) => {
   // eslint-disable-next-line no-console
-  console.error('Fatal startup error:', err);
+  console.error('Fatal startup error');
   process.exit(1);
 });

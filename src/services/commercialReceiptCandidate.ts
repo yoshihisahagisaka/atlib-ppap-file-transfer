@@ -3,14 +3,14 @@ import type {UsageSqlPool} from './pgCommercialUsageStore';
 import type {SendPrincipal} from './commercialIdentity';
 import type {VerifiedIapGoogleIdentity} from '../lib/iapGoogleIdentity';
 import {assertCustomerAdmin,AuthorizationDenied} from '../domain/tenantAuthorization';
-import {receiptApprovalSchema,receiptIdSchema,receiptRenderInputSchema,assertReceiptPdf,receiptPdfSha,type ReceiptApproval,type ReceiptRenderInput} from './commercialReceiptPdf';
+import {receiptApprovalSchema,receiptRecipientAllowed,receiptIdSchema,receiptRenderInputSchema,assertReceiptPdf,receiptPdfSha,type ReceiptApproval,type ReceiptRenderInput} from './commercialReceiptPdf';
 
-export interface ReceiptMailer {sendCommercialReceipt(to:string,receiptId:string,pdf:Buffer):Promise<void>;}
+export interface ReceiptMailer {sendCommercialReceipt(to:string,receiptId:string,pdf:Buffer,environment?:'test'|'live'):Promise<void>;}
 const result=z.enum(['APPROVED','ALREADY_APPROVED','CONFLICT','INVALID_APPROVAL']);
 const orderSchema=z.string().regex(/^[A-Za-z0-9_.:-]{1,160}$/);
 const reserved=z.union([z.object({status:z.enum(['RESERVED','ALREADY_RESERVED']),receiptId:receiptIdSchema}).strict(),z.object({status:z.enum(['DENIED','PROFILE_REQUIRED','INVALID_CAPTURE','TAX_MISMATCH'])}).strict()]);
 const jobIds=z.object({reserve:z.array(orderSchema).max(100),render:z.array(receiptIdSchema).max(100),deliver:z.array(receiptIdSchema).max(100)}).strict();
-const delivery=z.object({receipt_id:receiptIdSchema,recipient:z.string().regex(/^[A-Za-z0-9._+-]{1,64}@example\.invalid$/),pdf_bytes:z.instanceof(Buffer),pdf_sha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+const delivery=z.object({receipt_id:receiptIdSchema,recipient:z.string().max(254),pdf_bytes:z.instanceof(Buffer),pdf_sha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 export const receiptPageSchema=z.object({offset:z.coerce.number().int().min(0).max(1000000).default(0),limit:z.coerce.number().int().min(1).max(100).default(50)}).strict();
 export const receiptResendSchema=z.object({operationId:receiptIdSchema}).strict();
 
@@ -44,13 +44,16 @@ export class StaffReceiptCandidate{
 }
 /** Existing explicit-job pattern; no background scheduler or actual SMTP started. */
 export class CommercialReceiptWorker{
- constructor(private readonly pool:UsageSqlPool,private readonly render:(v:ReceiptRenderInput)=>Promise<Buffer>,private readonly mailer:ReceiptMailer){}
+ constructor(private readonly pool:UsageSqlPool,private readonly render:(v:ReceiptRenderInput)=>Promise<Buffer>,private readonly mailer:ReceiptMailer,private readonly environment:'test'|'live'='test'){}
+ private call(testSql:string,liveSql:string,args:unknown[]){return {sql:this.environment==='test'?testSql:liveSql,args:this.environment==='test'?args:[...args,'live']};}
+ private value(testSql:string,liveSql:string,args:unknown[]){const c=this.call(testSql,liveSql,args);return value(this.pool,c.sql,c.args);}
+ private rows(testSql:string,liveSql:string,args:unknown[]){const c=this.call(testSql,liveSql,args);return rows(this.pool,c.sql,c.args);}
  async discover(limit:number){
   if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('INVALID_RECEIPT_BATCH');
-  return jobIds.parse(await value(this.pool,'SELECT commercial_receipt_work($1) AS value',[limit]));
+  return jobIds.parse(await this.value('SELECT commercial_receipt_work($1) AS value','SELECT commercial_receipt_work($1,$2) AS value',[limit]));
  }
  async reserve(orderId:string){
-  return reserved.parse(await value(this.pool,'SELECT commercial_receipt_reserve($1) AS value',[orderSchema.parse(orderId)]));
+  return reserved.parse(await this.value('SELECT commercial_receipt_reserve($1) AS value','SELECT commercial_receipt_reserve($1,$2) AS value',[orderSchema.parse(orderId)]));
  }
  /** Single explicit authenticated job invocation; no automatic trigger or retry. */
  async runOnce(limit:number){
@@ -62,27 +65,29 @@ export class CommercialReceiptWorker{
  }
  async issue(id:string){
   id=receiptIdSchema.parse(id);
-  const raw=await value(this.pool,'SELECT commercial_receipt_render_input($1) AS value',[id]);
+  const raw=await this.value('SELECT commercial_receipt_render_input($1) AS value','SELECT commercial_receipt_render_input($1,$2) AS value',[id]);
   if(raw===null)return 'NO_RENDER_WORK'; // absent/already issued; never disclose raw source
   const input=receiptRenderInputSchema.parse(raw);
-  if(input.snapshot.receiptId!==id)throw Error('RECEIPT_SCOPE_MISMATCH');
+  if(input.snapshot.receiptId!==id||input.snapshot.environment!==this.environment)throw Error('RECEIPT_SCOPE_MISMATCH');
   const pdf=await this.render(input);assertReceiptPdf(pdf);
-  const v=await value(this.pool,'SELECT commercial_receipt_finalize($1,$2::date,$3,$4) AS value',[id,input.issuedDate,pdf,receiptPdfSha(pdf)]);
+  const v=await this.value('SELECT commercial_receipt_finalize($1,$2::date,$3,$4) AS value','SELECT commercial_receipt_finalize($1,$2::date,$3,$4,$5) AS value',[id,input.issuedDate,pdf,receiptPdfSha(pdf)]);
   return z.enum(['ISSUED','ALREADY_ISSUED','INVALID_PDF','DENIED']).parse(v);
  }
  async deliver(operation:string){
   operation=receiptIdSchema.parse(operation);
-  const r=await rows(this.pool,'SELECT * FROM commercial_receipt_claim($1)',[operation]);
+  const r=await this.rows('SELECT * FROM commercial_receipt_claim($1)','SELECT * FROM commercial_receipt_claim($1,$2)',[operation]);
   if(!r.length)return 'NO_DELIVERY_WORK';
   if(r.length!==1)throw Error('RECEIPT_DELIVERY_RESULT_UNKNOWN');
   // Claim committed already. No auto-retry even when parsing/SMTP/outcome fails.
   let state:'accepted'|'unconfirmed'='unconfirmed';
   try{
    const d=delivery.parse(r[0]),pdf=checkedBytes(d.pdf_bytes,d.pdf_sha256);
-   await this.mailer.sendCommercialReceipt(d.recipient,d.receipt_id,pdf);
+   if(!receiptRecipientAllowed(d.recipient,this.environment))throw Error('INVALID_COMMERCIAL_RECEIPT_RECIPIENT');
+   if(this.environment==='live')await this.mailer.sendCommercialReceipt(d.recipient,d.receipt_id,pdf,'live');
+   else await this.mailer.sendCommercialReceipt(d.recipient,d.receipt_id,pdf);
    state='accepted';
   }catch{/* No raw SMTP response, addresses, document data or retry. */}
-  const finished=await value(this.pool,'SELECT commercial_receipt_finish($1,$2) AS value',[operation,state]);
+  const finished=await this.value('SELECT commercial_receipt_finish($1,$2) AS value','SELECT commercial_receipt_finish($1,$2,$3) AS value',[operation,state]);
   if(finished!==true)throw Error('RECEIPT_DELIVERY_FINISH_UNKNOWN');
   return state;
  }

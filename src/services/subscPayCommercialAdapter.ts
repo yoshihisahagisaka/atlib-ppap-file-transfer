@@ -1,4 +1,4 @@
-/** Phase 5-C offline integration candidate. No listener, provider credentials or runtime composition. */
+/** Existing Phase 5-C connector; no listener, credentials or automatic live runtime composition. */
 import { decidePaymentApplication, type ExpectedPaymentOrder, type VerifiedCapture } from '../domain/commercialPayment';
 import { identifier, requireValue } from '../domain/commercialUsage';
 import type { CommercialPaymentService } from './commercialPaymentService';
@@ -24,7 +24,7 @@ export interface InitialAttemptStore extends ApprovedOrderReader {
  * SQL candidate in docs/commercial-subscpay-attempt.phase5c.draft.sql.
  */
 export class PgSubscPayAttemptStore implements InitialAttemptStore {
-  constructor(private readonly pool: UsageSqlPool) {}
+  constructor(private readonly pool: UsageSqlPool,private readonly liveMerchantId?:string) {}
   private async rows(sql: string,args: unknown[]) {
     const c=await this.pool.connect();
     try{return (await c.query(sql,args)).rows;}finally{c.release();}
@@ -35,18 +35,19 @@ export class PgSubscPayAttemptStore implements InitialAttemptStore {
       WHERE o.organization_id=$1 AND o.order_id=$2`,[key.organizationId,key.orderId]);
     if(r.length===0)return null;
     requireValue(r.length===1,'APPROVED_ORDER_AMBIGUOUS');
-    return r[0]!.expected_order as ExpectedPaymentOrder;
+    return scoped(r[0]!.expected_order as ExpectedPaymentOrder,key,this.liveMerchantId);
   }
   async claim(order: ExpectedPaymentOrder): Promise<boolean> {
+    scoped(order,order,this.liveMerchantId);
     const r=await this.rows(`INSERT INTO commercial_subscpay_initial_attempts(organization_id,order_id)
       SELECT o.organization_id,o.order_id FROM commercial_payment_orders o
       JOIN organizations z ON z.id=o.organization_id AND z.status='active'
       WHERE o.organization_id=$1 AND o.order_id=$2 AND o.expected_order=$3::jsonb
-      AND o.purpose='initial_contract' AND o.environment='test'
+      AND o.purpose='initial_contract' AND o.environment=$4 AND ($4='test' OR o.merchant_id=$5)
       AND (o.expected_order->>'createdAt')::bigint <= extract(epoch FROM clock_timestamp())*1000
       AND (o.expected_order->>'expiresAt')::bigint > extract(epoch FROM clock_timestamp())*1000
       AND NOT EXISTS(SELECT 1 FROM commercial_payment_captures p WHERE p.organization_id=o.organization_id AND p.purpose='initial_contract')
-      ON CONFLICT DO NOTHING RETURNING order_id`,[order.organizationId,order.orderId,JSON.stringify(order)]);
+      ON CONFLICT DO NOTHING RETURNING order_id`,[order.organizationId,order.orderId,JSON.stringify(order),this.liveMerchantId===undefined?'test':'live',this.liveMerchantId??null]);
     return r.length===1;
   }
   async finish(order: ExpectedPaymentOrder,outcome: AttemptOutcome): Promise<boolean> {
@@ -63,26 +64,26 @@ export class PgSubscPayAttemptStore implements InitialAttemptStore {
     return r[0]?.result as AttemptOutcome|undefined ?? null;
   }
 }
-function scoped(o: ExpectedPaymentOrder|null,k: Key): ExpectedPaymentOrder {
+function scoped(o: ExpectedPaymentOrder|null,k: Key,liveMerchantId?:string): ExpectedPaymentOrder {
   requireValue(o && o.organizationId===k.organizationId && o.orderId===k.orderId &&
-    o.provider==='subsc-pay' && o.environment==='test','ORDER_SCOPE_OR_LIVE_DISABLED');
+    o.provider==='subsc-pay' && (liveMerchantId===undefined?o.environment==='test':/^\d{6}$/.test(liveMerchantId)&&o.environment==='live'&&o.merchantId===liveMerchantId),'ORDER_SCOPE_OR_LIVE_DISABLED');
   return o;
 }
 /**
  * P4-A CAS-before-network pattern, now using durable single-use approved order
- * claim instead of the private test file journal. No live mode exists.
+ * claim instead of the private test file journal. Live merchant scope is explicit and still requires a separate independent confirmation.
  * Only call with a server-authenticated/authorized checkout context; no such
  * route is mounted in this candidate. 3DS callback is just request acceptance.
  */
 export class SubscPayInitialCaptureCandidate {
   constructor(private readonly store: InitialAttemptStore,private readonly transport: ProviderTransport,
-    private readonly now: ()=>number=Date.now) {}
+    private readonly now: ()=>number=Date.now,private readonly liveMerchantId?:string) {}
   async capture(key: Key,approvedEmail: string,token: string,authRequestAccepted: boolean): Promise<AttemptOutcome> {
     if(authRequestAccepted!==true)return hold('3DS_REQUEST_NOT_ACCEPTED');
     let o: ExpectedPaymentOrder, order: ReturnType<typeof initialOrder>, req: ReturnType<typeof captureRequest>;
     try{
       identifier(key.organizationId);identifier(key.orderId);
-      o=scoped(await this.store.load(key),key);
+      o=scoped(await this.store.load(key),key,this.liveMerchantId);
       order=initialOrder(o,approvedEmail,this.now());
       req=captureRequest(order,token);
     }catch{return hold('ORDER_OR_REQUEST_INVALID');}

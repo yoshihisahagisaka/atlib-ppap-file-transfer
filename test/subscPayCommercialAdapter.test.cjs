@@ -56,12 +56,38 @@ test('commercial response mismatch remains HOLD (cod, price, recurring, acid)',(
  for(const b of [receipt().replace(order.cod,'Different'),receipt().replace(',1980,',',1981,'),receipt().replace('acam=1800','acam=1801'),receipt().replace(',456,',',0,')])
   assert.equal(protocol.parseCapture(200,b,o).status,'HOLD');
 });
+test('successful live protocol forms: plain CSV, wrapped HTML and optional recurring echo remain ACK only',()=>{
+ const o=protocol.initialOrder(order,email,now);
+ const csv=receipt().slice(6,-7);
+ const noEcho=csv.slice(0,csv.lastIndexOf(',')+1);
+ for(const body of [csv,noEcho,'<!doctype html><html><head><title>Result</title></head><body class="result">'+noEcho+'</body></html>',
+   '<body>'+csv.replace(/&/g,'&amp;')+'</body>']){
+   const actual=protocol.parseCapture(200,body,o);
+   assert.deepEqual(actual,ack);
+   assert.doesNotMatch(JSON.stringify(actual),/SENSITIVE|DO_NOT_PERSIST/);
+ }
+ for(const body of [noEcho.slice(0,-1),noEcho.replace(',456,',',0,'),noEcho+'acam=1801',
+   noEcho+'acam=1800&acam=1800',noEcho+'ac4=15',noEcho+'trtp=1','<body><script>'+csv+'</script></body>',
+   csv.replace(',1980,',',1981,'),csv.replace(order.cod,'OtherOrder')]){
+   assert.equal(protocol.parseCapture(200,body,o).status,'HOLD');
+ }
+ assert.deepEqual(protocol.parseCapture(200,'ER574',o),{status:'HOLD',reason:'PROVIDER_ER574'});
+ assert.deepEqual(protocol.parseCapture(200,'0,2,,ER001',o),{status:'HOLD',reason:'PROVIDER_ER001'});
+});
 test('transport reuses allowlist and redirect error; mock only',async()=>{
  let n=0;const t=protocol.makeTransport(async(_u,opts)=>{n++;assert.equal(opts.redirect,'error');return new Response(receipt(),{status:200});});
  const req=protocol.captureRequest(protocol.initialOrder(order,email,now),tok);
  assert.equal((await t(req)).body,receipt());
  await assert.rejects(t({...req,url:'https://example.invalid/'}),/ENDPOINT_DENIED/);
  assert.equal(n,1);
+});
+test('transport supports explicit provider Japanese charset without exposing response data',async()=>{
+ const req=protocol.captureRequest(protocol.initialOrder(order,email,now),tok);
+ const bytes=Uint8Array.from([0x45,0x52,0x35,0x37,0x34,0x3a,0x83,0x47,0x83,0x89,0x81,0x5b]);
+ const t=protocol.makeTransport(async()=>new Response(bytes,{headers:{'content-type':'text/html; charset=Shift_JIS'}}));
+ assert.deepEqual(protocol.parseCapture(200,(await t(req)).body,protocol.initialOrder(order,email,now)),{status:'HOLD',reason:'PROVIDER_ER574'});
+ const unsupported=protocol.makeTransport(async()=>new Response(bytes,{headers:{'content-type':'text/html; charset=utf-16'}}));
+ await assert.rejects(unsupported(req),/RESPONSE_CHARSET_UNSUPPORTED/);
 });
 test('capture: two parallel handoffs, exactly one transport, no writer and ACK only',async()=>{
  const f=setup(),c=new SubscPayInitialCaptureCandidate(f.store,f.transport,()=>now);
@@ -165,6 +191,26 @@ test('PG connector uses bound parameters and autocommit; unknown claim releases 
  const p=new PgSubscPayAttemptStore(pool);
  assert.deepEqual(await p.load(key),order);await assert.rejects(p.claim(order));
  assert.equal(releases,2);assert.match(calls[1].sql,/ON CONFLICT DO NOTHING/);
- assert.deepEqual(calls[1].args,[key.organizationId,key.orderId,JSON.stringify(order)]);
+ assert.deepEqual(calls[1].args,[key.organizationId,key.orderId,JSON.stringify(order),'test',null]);
  assert.ok(calls.every(x=>!/^BEGIN|^COMMIT/.test(x.sql)));
+});
+
+test('card replacement uses recurring acid in 3DS, same token/contact, no price/schedule changes and no live transport',async()=>{
+ const b={gid:'123',acid:'456'};
+ const auth=protocol.cardChangeAuthParams('123456',b,tok,email);
+ assert.deepEqual(auth,{aid:'123456',acid:'456',tkn:tok,em:email});
+ const req=protocol.cardChangeRequest('123456',b,tok,email,'Success');
+ assert.equal(req.url,'https://credit.j-payment.co.jp/gateway/accgate_token.aspx');
+ assert.equal(req.method,'POST');
+ assert.deepEqual(Object.fromEntries(new URLSearchParams(req.body)),{...auth,cmd:'1'});
+ for(const code of ['ER000','', 'success'])assert.throws(()=>protocol.cardChangeRequest('123456',b,tok,email,code));
+ for(const invalid of [{gid:'0',acid:'456'},{gid:'123',acid:'0'}])assert.throws(()=>protocol.cardChangeAuthParams('123456',invalid,tok,email));
+ assert.throws(()=>protocol.cardChangeAuthParams('123456',b,'bad token',email));
+ assert.throws(()=>protocol.cardChangeAuthParams('123456',b,tok,''));
+ assert.deepEqual(protocol.parseCardChange(200,'OK'),{status:'OPERATION_ACK',managementConfirmationRequired:true});
+ for(const value of ['ER001','<body>OK</body>','OK,extra',''])assert.equal(protocol.parseCardChange(200,value).status,'HOLD');
+ let calls=0;
+ const transport=protocol.makeTransport(async()=>{calls++;throw Error('UNEXPECTED')});
+ await assert.rejects(()=>transport(req),/ENDPOINT_DENIED/);
+ assert.equal(calls,0);
 });

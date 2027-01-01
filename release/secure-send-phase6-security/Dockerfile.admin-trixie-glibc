@@ -1,0 +1,50 @@
+# Secure Send Phase 6 Admin/Receipt: DSA-6693-1 only; retain existing app and runtime.
+FROM asia-northeast1-docker.pkg.dev/atlib-secure-send-stg/secure-send-stg/secure-send-admin@sha256:f1f369d66a7cd66d15366593f149970607ef97f57e8639425023ab80ba35f8ad AS runtime
+ARG SOURCE_REVISION
+LABEL org.opencontainers.image.revision=$SOURCE_REVISION
+
+USER root
+RUN set -eu; \
+    export LC_ALL=C; \
+    . /etc/os-release; \
+    test "$ID" = debian; test "$VERSION_CODENAME" = trixie; \
+    old='2.41-12+deb13u5'; \
+    fixed='2.41-12+deb13u6'; \
+    w="$(mktemp -d)"; \
+    trap 'rm -rf -- "$w"' EXIT; \
+    fmt='${Package}\t${Architecture}\t${Version}\t${source:Package}\t${Status}\t${source:Version}\n'; \
+    dpkg-query -W -f="$fmt" > "$w/before"; \
+    awk -F '\t' -v OFS='\t' -v old="$old" -v fixed="$fixed" ' \
+      $4=="glibc" && $5=="install ok installed" { \
+        if ($3!=old || $6!=old || ($2!="amd64" && $2!="all") || $1!~/^[a-z0-9][a-z0-9+.-]+$/ || seen[$1]++) {bad=1;exit 1} \
+        if ($1=="libc6" && $2=="amd64") libc++; \
+        if ($1=="libc-bin" && $2=="amd64") bin++; \
+        $3=fixed; $6=fixed; n++ \
+      } \
+      {print} \
+      END {if (bad || libc!=1 || bin!=1 || n<2) exit 1}' "$w/before" > "$w/expected"; \
+    awk -F '\t' '$4=="glibc" && $5=="install ok installed" {print $1}' "$w/before" | sort > "$w/targets"; \
+    printf 'GLIBC_PACKAGE_INVENTORY_BEGIN\n'; \
+    awk -F '\t' '$4=="glibc" && $5=="install ok installed" {print}' "$w/before" | sort; \
+    printf 'GLIBC_PACKAGE_INVENTORY_END\n'; \
+    snapshot_accounts() { for f in /etc/passwd /etc/group /etc/shadow /etc/gshadow; do \
+      if [ -e "$f" ]; then sha256sum "$f"; else printf "ABSENT %s\n" "$f"; fi; done; }; \
+    snapshot_accounts > "$w/accounts"; \
+    set --; \
+    while IFS= read -r p; do set -- "$@" "$p=$fixed"; done < "$w/targets"; \
+    apt-get update; \
+    apt-get -s --no-install-recommends --only-upgrade --no-remove install "$@" > "$w/plan"; \
+    cat "$w/plan"; \
+    awk '/^(Remv|Purg) / {bad=1;exit 1} /^Inst / {n=$2;sub(/:(amd64|all)$/,"",n);print n} END {if(bad) exit 1}' "$w/plan" > "$w/planned"; \
+    sort "$w/planned" > "$w/planned.sorted"; \
+    diff -u "$w/targets" "$w/planned.sorted"; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends --only-upgrade --no-remove install "$@"; \
+    dpkg-query -W -f="$fmt" > "$w/after"; \
+    sort "$w/expected" > "$w/expected.sorted"; \
+    sort "$w/after" > "$w/after.sorted"; \
+    diff -u "$w/expected.sorted" "$w/after.sorted"; \
+    snapshot_accounts > "$w/accounts.after"; \
+    cmp -s "$w/accounts" "$w/accounts.after"; \
+    rm -rf /var/lib/apt/lists/*; \
+    printf 'PHASE6_ADMIN_GLIBC_EXACT_PACKAGE_DELTA=PASS\n'
+USER node

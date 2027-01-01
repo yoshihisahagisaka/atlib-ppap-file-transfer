@@ -1,0 +1,306 @@
+{
+  "status": "FORMAL_FORWARD_SOURCE_CANDIDATE_PG17_ACCEPTANCE_REQUIRED_NO_CLOUD_SQL_APPLY",
+  "base": "7532d9edc0de4ac4b1f4575996b67fa193a98b54",
+  "ledgerBefore": [
+    "001_init.sql",
+    "002_transfer_groups.sql",
+    "003_sender_name.sql",
+    "004_group_download.sql",
+    "006_recipient_cc.sql",
+    "007_tenant_foundation.sql",
+    "008_commercial_transfer_connection.sql",
+    "009_commercial_usage.sql",
+    "010_validation_runtime_acl.sql",
+    "011_commercial_admin_schema.sql",
+    "012_commercial_admin_staff_read_acl.sql",
+    "013_commercial_admin_write_acl.sql",
+    "014_commercial_admin_dashboard_costs.sql"
+  ],
+  "ledgerAfter": [
+    "001_init.sql",
+    "002_transfer_groups.sql",
+    "003_sender_name.sql",
+    "004_group_download.sql",
+    "006_recipient_cc.sql",
+    "007_tenant_foundation.sql",
+    "008_commercial_transfer_connection.sql",
+    "009_commercial_usage.sql",
+    "010_validation_runtime_acl.sql",
+    "011_commercial_admin_schema.sql",
+    "012_commercial_admin_staff_read_acl.sql",
+    "013_commercial_admin_write_acl.sql",
+    "014_commercial_admin_dashboard_costs.sql",
+    "015_commercial_prepaid_payment.sql",
+    "016_commercial_subscpay_attempt.sql",
+    "017_commercial_signup.sql",
+    "018_commercial_customer_management.sql",
+    "019_commercial_customer_invitation.sql",
+    "020_commercial_receipt.sql",
+    "021_commercial_operations.sql"
+  ],
+  "rolesNoLogin": [
+    "commercial_payment_writer",
+    "commercial_payment_connector",
+    "commercial_receipt_writer"
+  ],
+  "migrationSteps": [
+    {
+      "filename": "015_commercial_prepaid_payment.sql",
+      "sources": [
+        {
+          "path": "docs/commercial-prepaid-payment.phase5b.draft.sql",
+          "sha256": "add42729f477bbd48835b9db19e1009bfabab3e431ef2ddd1013bcd452463fda"
+        },
+        {
+          "path": "docs/commercial-payment-acl.phase5b.draft.sql",
+          "sha256": "3f9d723a100c6043c9c09f1ddd7a347144375f9e0791d75706b8a14f181a9c86"
+        }
+      ],
+      "path": "docs/commercial-phase6-forward/015_commercial_prepaid_payment.sql",
+      "sha256": "7c08df7880277b41cbb3b4eb06d76d9a5f35dbcb635427cd87af79c3b3bf7ea3"
+    },
+    {
+      "filename": "016_commercial_subscpay_attempt.sql",
+      "sources": [
+        {
+          "path": "docs/commercial-subscpay-attempt.phase5c.draft.sql",
+          "sha256": "03b9ec93dfc447e03ae7348b850fa815339ad29264c8e1ef39702e8d3c10a59d"
+        }
+      ],
+      "path": "docs/commercial-phase6-forward/016_commercial_subscpay_attempt.sql",
+      "sha256": "2c71cddb7f567f261306b5ab78f37148f91b78c7408efc02fce7ad06d57892a8"
+    },
+    {
+      "filename": "017_commercial_signup.sql",
+      "sources": [
+        {
+          "path": "docs/commercial-signup.phase5d.draft.sql",
+          "sha256": "28d7d6782174737bc589a6915f405018524825644a683cb32bdd6b018c0a6010"
+        }
+      ],
+      "path": "docs/commercial-phase6-forward/017_commercial_signup.sql",
+      "sha256": "b16f17e1a5e7b84e2b95b8bf924a4d2c368c587f68cad3db43382c7cbcd49d7f"
+    },
+    {
+      "filename": "018_commercial_customer_management.sql",
+      "sources": [
+        {
+          "path": "docs/commercial-customer-management.phase5e.draft.sql",
+          "sha256": "bd8b855236b45aa72a03637b713628e39fb7b1124cbab5dd6aa0e9d7ff0797bb"
+        }
+      ],
+      "path": "docs/commercial-phase6-forward/018_commercial_customer_management.sql",
+      "sha256": "bd8b855236b45aa72a03637b713628e39fb7b1124cbab5dd6aa0e9d7ff0797bb"
+    },
+    {
+      "filename": "019_commercial_customer_invitation.sql",
+      "sources": [
+        {
+          "path": "docs/commercial-customer-invite.phase5e.draft.sql",
+          "sha256": "9c269ba518b7f0db3a5983f4e31204a57033300f6a3d16efd829603808d8ecea"
+        }
+      ],
+      "path": "docs/commercial-phase6-forward/019_commercial_customer_invitation.sql",
+      "sha256": "9c269ba518b7f0db3a5983f4e31204a57033300f6a3d16efd829603808d8ecea"
+    },
+    {
+      "filename": "020_commercial_receipt.sql",
+      "sources": [
+        {
+          "path": "docs/commercial-receipt.phase5f.draft.sql",
+          "sha256": "8e9cc9fb765b6edc98301a0a4ab684989e0d08d386d87aad0254c9360d98b5ba"
+        }
+      ],
+      "path": "docs/commercial-phase6-forward/020_commercial_receipt.sql",
+      "sha256": "30b556595165c0b0b7c1c1f113db7cca94884a74a2a169a99fb544c7ac7c64c4"
+    },
+    {
+      "filename": "021_commercial_operations.sql",
+      "sources": [
+        {
+          "path": "docs/commercial-operations.phase5gh.draft.sql",
+          "sha256": "3fac4eb09babaaf610d3cfe7e459eba4097cf2b75f660a084b2626be6e9b2496"
+        }
+      ],
+      "path": "docs/commercial-phase6-forward/021_commercial_operations.sql",
+      "sha256": "3fac4eb09babaaf610d3cfe7e459eba4097cf2b75f660a084b2626be6e9b2496"
+    }
+  ],
+  "newTables": [
+    "commercial_prepaid_accounts",
+    "commercial_payment_orders",
+    "commercial_payment_captures",
+    "commercial_subscpay_initial_attempts",
+    "commercial_subscpay_initial_outcomes",
+    "commercial_signup_approvals",
+    "commercial_signup_consents",
+    "commercial_customer_invitations",
+    "commercial_customer_invitation_ends",
+    "commercial_receipt_profiles",
+    "commercial_receipt_documents",
+    "commercial_receipt_deliveries",
+    "commercial_live_capture_confirmations"
+  ],
+  "newFunctions": [
+    {
+      "name": "commercial_payment_capture_guard",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_payment_capture_complete",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_prepaid_enrollment_guard",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_prepaid_allowance_guard",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_prepaid_revision_guard",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_prepaid_snapshot_guard",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_prepaid_legacy_billing_guard",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_subscpay_initial_attempt_guard",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_subscpay_initial_outcome_guard",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_signup_view",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_signup_accept",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_signup_claim_guard",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_signup_staff_order_guard",
+      "securityDefiner": false
+    },
+    {
+      "name": "commercial_signup_staff_account_guard",
+      "securityDefiner": false
+    },
+    {
+      "name": "commercial_signup_staff_order_complete",
+      "securityDefiner": false
+    },
+    {
+      "name": "commercial_customer_contract_view",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_customer_payment_history",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_customer_change_role",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_customer_invite_issue",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_customer_invite_revoke",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_customer_invite_list",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_customer_invite_accept",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_receipt_profile_approve",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_receipt_reserve",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_receipt_render_input",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_receipt_finalize",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_receipt_work",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_receipt_claim",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_receipt_finish",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_receipt_customer_admin",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_receipt_list",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_receipt_read",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_receipt_resend",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_receipt_immutable_guard",
+      "securityDefiner": false
+    },
+    {
+      "name": "commercial_receipt_profile_immutable_guard",
+      "securityDefiner": false
+    },
+    {
+      "name": "commercial_staff_capture_dashboard",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_staff_prepaid_companies",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_staff_prepaid_detail",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_staff_confirm_live_capture",
+      "securityDefiner": true
+    },
+    {
+      "name": "commercial_live_capture_confirmation_guard",
+      "securityDefiner": true
+    }
+  ]
+}

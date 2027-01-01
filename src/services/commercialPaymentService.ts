@@ -1,5 +1,5 @@
 import { identifier, requireValue } from '../domain/commercialUsage';
-import { COMMERCIAL_PRICE_RULES } from '../domain/commercialPricing';
+import { approvedCommercialRules } from '../domain/commercialPricing';
 import { contractLocalDate } from '../domain/commercialContractPeriod';
 import { decidePaymentApplication, type ExpectedPaymentOrder, type VerifiedCapture, type PaymentApplication } from '../domain/commercialPayment';
 import { PgCommercialUsageStore, type UsageSqlClient, type UsageSqlPool } from './pgCommercialUsageStore';
@@ -122,29 +122,32 @@ export class CommercialPaymentService {
         const a=application.allowance;
         // Same approved policy as existing CommercialAdministrationService. An approved
         // order cannot override the frozen repository price rules or extend revoked eligibility.
-        const price=await c.query('SELECT rules FROM commercial_price_versions WHERE price_version_id=$1 AND effective_from<=$2',
-          [order.priceVersionId,contractLocalDate(payment.capturedAt)]);
-        requireValue(price.rows.length===1 && stable(price.rows[0]?.rules)===stable(COMMERCIAL_PRICE_RULES[order.priceVersionId]),'PRICE_RULE_MISMATCH');
-        if(order.priceVersionId==='issue-13-un-special-v1'){
-          await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['commercial-eligibility:'+org+':un_special']);
+        const price=await c.query('SELECT p.rules,p.channel,m.requires_eligibility,s.channel_id FROM commercial_price_versions p JOIN commercial_price_plans m ON m.plan_id=p.channel JOIN commercial_sales_channels s ON s.plan_id=p.channel AND s.channel_id=COALESCE($3,p.channel) WHERE p.price_version_id=$1 AND p.effective_from<=$2',
+          [order.priceVersionId,contractLocalDate(payment.capturedAt),order.salesChannelId??null]);
+        requireValue(price.rows.length===1,'PRICE_RULE_MISMATCH');
+        const catalog=price.rows[0]!;
+        const frozen=approvedCommercialRules(order.priceVersionId,{rules:order.priceRules,eligibilityRequired:order.eligibilityRequired});
+        requireValue(stable(catalog.rules)===stable(frozen) && (order.eligibilityRequired??(order.priceVersionId==='issue-13-un-special-v1'))===catalog.requires_eligibility,'PRICE_RULE_MISMATCH');
+        if(catalog.requires_eligibility===true){
+          await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['commercial-eligibility:'+org+':'+String(catalog.channel)]);
           const eligibility=await c.query(`SELECT revision,state,approval_reference FROM commercial_price_eligibility_events
-            WHERE organization_id=$1 AND channel='un_special' AND effective_from<=$2 ORDER BY revision DESC LIMIT 1`,
-            [org,contractLocalDate(payment.capturedAt)]);
+            WHERE organization_id=$1 AND channel=$3 AND effective_from<=$2 ORDER BY revision DESC LIMIT 1`,
+            [org,contractLocalDate(payment.capturedAt),catalog.channel]);
           const e=eligibility.rows[0];
           requireValue(e?.state==='approved' && e.revision===confirmed.eligibility_revision &&
             e.approval_reference===confirmed.eligibility_approval_reference,'ELIGIBILITY_NOT_APPROVED');
         }
         if(order.purpose==='initial_contract'){
-          await c.query(`INSERT INTO commercial_contract_revisions(organization_id,revision,approval_reference,effective_from,event_type,contracted_sender_seats,price_version_id,eligibility_revision,technical_plan_id,technical_plan_version,monthly_subtotal_yen)
-            VALUES($1,1,$2,$3,'activated',$4,$5,$6,$7,$8,$9)`,
-          [org,confirmed.approval_reference,contractLocalDate(payment.capturedAt),order.contractedSenderSeats,order.priceVersionId,confirmed.eligibility_revision,a.plan.id,a.plan.version,order.subtotalYen]);
+          await c.query(`INSERT INTO commercial_contract_revisions(organization_id,revision,approval_reference,effective_from,event_type,contracted_sender_seats,price_version_id,eligibility_revision,technical_plan_id,technical_plan_version,monthly_subtotal_yen,sales_channel_id)
+            VALUES($1,1,$2,$3,'activated',$4,$5,$6,$7,$8,$9,$10)`,
+          [org,confirmed.approval_reference,contractLocalDate(payment.capturedAt),order.contractedSenderSeats,order.priceVersionId,confirmed.eligibility_revision,a.plan.id,a.plan.version,order.subtotalYen,catalog.channel_id]);
           await c.query(`INSERT INTO organization_plan_assignments(organization_id,plan_id,version) VALUES($1,$2,$3)`,[org,a.plan.id,a.plan.version]);
         }
-        const current=await c.query(`SELECT c.revision,to_char(c.effective_from,'YYYY-MM-DD') AS effective_from,c.event_type,c.price_version_id,c.monthly_subtotal_yen,c.contracted_sender_seats,c.technical_plan_id,c.technical_plan_version,c.eligibility_revision FROM commercial_contract_revisions c
+        const current=await c.query(`SELECT c.revision,to_char(c.effective_from,'YYYY-MM-DD') AS effective_from,c.event_type,c.price_version_id,c.monthly_subtotal_yen,c.contracted_sender_seats,c.technical_plan_id,c.technical_plan_version,c.eligibility_revision,c.sales_channel_id FROM commercial_contract_revisions c
           WHERE c.organization_id=$1 ORDER BY c.revision DESC LIMIT 1`,[org]);
         const v=current.rows[0];
         requireValue(v && v.event_type==='activated' && Number(v.revision)===order.contractRevision &&
-          v.price_version_id===order.priceVersionId && Number(v.monthly_subtotal_yen)===order.subtotalYen &&
+          (v.sales_channel_id??catalog.channel)===catalog.channel_id && v.price_version_id===order.priceVersionId && Number(v.monthly_subtotal_yen)===order.subtotalYen &&
           Number(v.contracted_sender_seats)===order.contractedSenderSeats && v.technical_plan_id===a.plan.id &&
           v.technical_plan_version===a.plan.version && v.eligibility_revision===confirmed.eligibility_revision,'PAID_CONTRACT_MISMATCH');
         const payload={organizationId:org,contractRevision:order.contractRevision,periodId:a.periodId,sourceOrderId:id,sourceRevision:1,

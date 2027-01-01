@@ -13,10 +13,11 @@ test('month and canonical cost input are strict',()=>{
 
 test('dashboard preserves unknown/not-applicable and decimal strings',async()=>{
   const queries=[];
-  const client={query:async(sql)=>{queries.push(sql);if(sql.includes('commercial_staff_dashboard'))return {rows:[{dashboard:{activeContracts:'0',contractedSenderSeats:'0',estimatedRevenue:'0',actualCount:'0',actualRevenue:'0',unfinalizedContracts:'0',billingExceptions:'0',actualRevenueGeneral:'0',actualRevenueUnSpecial:'0',estimatedRevenueGeneral:'0',estimatedRevenueUnSpecial:'0',usedBytes:'0',reservedBytes:'0',appliedCapacityBytes:'0',usageOrganizations:'0',usageCoverageStatus:'not_applicable',fullMonthCapacityBytes:'0',activeSenders:'0',notifications:'0',costSnapshot:null}}]};return {rows:[]};},release(){}};
+  const client={query:async(sql)=>{queries.push(sql);if(sql.includes('commercial_staff_dashboard'))return {rows:[{dashboard:{activeContracts:'0',contractedSenderSeats:'0',estimatedRevenue:'0',actualCount:'0',actualRevenue:'0',unfinalizedContracts:'0',billingExceptions:'0',revenueByChannel:[{channelId:'general',channelName:'一般（直販）',estimated:'0',actual:'0',captured:'0',activeContracts:'0',contractedSenderSeats:'0'},{channelId:'referral',channelName:'紹介',estimated:'0',actual:'0',captured:'0',activeContracts:'0',contractedSenderSeats:'0'}],actualRevenueGeneral:'0',actualRevenueUnSpecial:'0',estimatedRevenueGeneral:'0',estimatedRevenueUnSpecial:'0',usedBytes:'0',reservedBytes:'0',appliedCapacityBytes:'0',usageOrganizations:'0',usageCoverageStatus:'not_applicable',fullMonthCapacityBytes:'0',activeSenders:'0',notifications:'0',costSnapshot:null}}]};return {rows:[]};},release(){}};
   const pool={connect:async()=>client};
   const result=await new CommercialDashboardService(pool,pool,()=>Date.parse('2026-12-12T00:00:00Z')).dashboard(identity,'2026-12');
   assert.deepEqual(result.revenue,{value:'0',status:'not_applicable',coverage:'full'});
+  assert.equal(result.channelBreakdown[1].channelId,'referral');
   assert.deepEqual(result.cost,{value:null,status:'unknown',coverage:'none'});
   assert.deepEqual(result.profit,{value:null,status:'unknown',coverage:'none'});
   assert.match(queries[0],/REPEATABLE READ READ ONLY/);

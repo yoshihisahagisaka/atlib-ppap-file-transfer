@@ -1,8 +1,8 @@
-/** Phase 5-D: isolated candidate only. Existing staff/SSO/connector/writer boundaries. */
+/** Existing staff/SSO/connector/writer boundaries; default fixture, explicit merchant scope only. */
 import { createHash } from 'node:crypto';
 import { canonicalSha256 } from './commercialAdministration';
 import { assertCustomerAdmin, AuthorizationDenied } from '../domain/tenantAuthorization';
-import { COMMERCIAL_PRICE_RULES, COMMERCIAL_PRICE_VERSION_IDS, previewCommercialMonthlyPrice, type CommercialPriceVersionId } from '../domain/commercialPricing';
+import { previewCommercialMonthlyPrice, type CommercialPriceVersionId } from '../domain/commercialPricing';
 import { identifier, requireValue, validatePlan, type UsagePlan } from '../domain/commercialUsage';
 import { type ExpectedPaymentOrder } from '../domain/commercialPayment';
 import { initialOrder, authParams, validateAmount } from '../lib/subscPayCommercialProtocol';
@@ -13,18 +13,17 @@ import type { SubscPayInitialCaptureCandidate, SubscPayVerifiedResultCandidate }
 
 type Initial = Extract<ExpectedPaymentOrder,{purpose:'initial_contract'}>;
 const hashText=(s:string)=>createHash('sha256').update(s,'utf8').digest('hex');
-const own=(o:object,k:string)=>Object.prototype.hasOwnProperty.call(o,k);
 const uuid=(s:string)=>typeof s==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s);
 export interface ApprovedSignupCommand {
   operationId:string; identityApprovalReference:string; paymentApprovalReference:string;
   organizationId:string; companyName:string; userId:string; subject:string; email:string;
-  priceVersionId:CommercialPriceVersionId; seats:number; planId:string; planVersion:string;
+  priceVersionId:CommercialPriceVersionId; salesChannelId?:string; seats:number; planId:string; planVersion:string;
   taxYen:number; expiresAt:number; termsVersion:string; termsText:string; termsSha256:string;
 }
 /** Called only by verified staff, not via customer route. Merchant + terms policy approved
- * out-of-band. Tax supplied by trusted approval, not guessed from browser. No JIT by email. */
+ * out-of-band. Staff approval must match server-derived floor tax for live orders. No JIT by email. */
 export class StaffSignupCandidate {
-  constructor(private readonly pool:UsageSqlPool,private readonly testMerchantId:string) {
+  constructor(private readonly pool:UsageSqlPool,private readonly testMerchantId:string,private readonly environment:'test'|'live'='test') {
     requireValue(/^\d{6}$/.test(testMerchantId),'TEST_MERCHANT_REQUIRED');
   }
   async enroll(actor:VerifiedIapGoogleIdentity,c:ApprovedSignupCommand):Promise<{status:'COMMITTED'|'ALREADY_COMMITTED';orderId:string}> {
@@ -33,9 +32,9 @@ export class StaffSignupCandidate {
     for(const x of [c.operationId,c.identityApprovalReference,c.paymentApprovalReference,c.planId,c.planVersion,c.termsVersion])identifier(x);
     requireValue(c.companyName.trim()===c.companyName&&c.companyName.length>0&&c.companyName.length<=200&&
       typeof c.termsText==='string'&&c.termsText.trim().length>0&&c.termsText.length<=12000&&hashText(c.termsText)===c.termsSha256,'APPROVED_TERMS_REQUIRED');
-    requireValue(own(COMMERCIAL_PRICE_RULES,c.priceVersionId)&&Number.isSafeInteger(c.seats)&&c.seats>=1&&c.seats<=50,'QUOTE_OR_PRICE_REQUIRED');
+    requireValue(/^[A-Za-z0-9_.:-]{1,160}$/.test(c.priceVersionId)&&Number.isSafeInteger(c.seats)&&c.seats>=1&&c.seats<=50,'QUOTE_OR_PRICE_REQUIRED');
     requireValue(Number.isSafeInteger(c.expiresAt),'ORDER_WINDOW_REQUIRED');
-    const commandHash=canonicalSha256({...c,testMerchantId:this.testMerchantId});
+    const commandHash=canonicalSha256({...c,testMerchantId:this.testMerchantId,...(this.environment==='live'?{environment:'live'}:{})});
     const orderId='signup-'+hashText(c.operationId).slice(0,40);
     const bindingId='binding-'+hashText(c.organizationId).slice(0,40),cod='SS'+hashText(c.operationId).slice(0,40);
     const db=await this.pool.connect();
@@ -72,30 +71,35 @@ export class StaffSignupCandidate {
       await db.query("INSERT INTO user_identities(issuer,subject,user_id,email) VALUES('https://accounts.google.com',$1,$2,$3)",[c.subject,c.userId,c.email]);
       await db.query("INSERT INTO memberships(organization_id,user_id,role,status,can_send) VALUES($1,$2,'admin','active',false)",[c.organizationId,c.userId]);
       await db.query('INSERT INTO commercial_identity_evidence_consumptions(approval_reference,organization_id,user_id,operation_id) VALUES($1,$2,$3,$4)',[c.identityApprovalReference,c.organizationId,c.userId,c.operationId]);
-      // Existing joint-purchase eligibility must already be explicitly approved.
-      // The ordinary initial enrollment never manufactures this evidence.
-      const eligibility=(await db.query(`SELECT revision,state,approval_reference FROM commercial_price_eligibility_events
-        WHERE organization_id=$1 AND channel='un_special' AND effective_from<=(clock_timestamp() AT TIME ZONE 'Asia/Tokyo')::date ORDER BY effective_from DESC,revision DESC LIMIT 1`,[c.organizationId])).rows[0];
-      const special=c.priceVersionId===COMMERCIAL_PRICE_VERSION_IDS.unSpecial;
+      // Channel and pricing are distinct master identities. The server selects approved rules.
+      if(c.salesChannelId!==undefined)identifier(c.salesChannelId);
+      const rules=(await db.query(`SELECT p.rules,p.channel,m.requires_eligibility,s.channel_id FROM commercial_price_versions p
+        JOIN commercial_price_plans m ON m.plan_id=p.channel
+        JOIN commercial_sales_channels s ON s.plan_id=p.channel AND s.channel_id=COALESCE($2,p.channel)
+        WHERE p.price_version_id=$1 AND p.effective_from<=(clock_timestamp() AT TIME ZONE 'Asia/Tokyo')::date
+        AND NOT EXISTS(SELECT 1 FROM commercial_price_versions x WHERE x.channel=p.channel AND x.effective_from>p.effective_from AND x.effective_from<=(clock_timestamp() AT TIME ZONE 'Asia/Tokyo')::date)`,[c.priceVersionId,c.salesChannelId??null])).rows[0];
+      requireValue(rules&&typeof rules.requires_eligibility==='boolean','PRICE_RULE_MISMATCH');
+      const special=rules.requires_eligibility===true;
+      const eligibility=special?(await db.query(`SELECT revision,state,approval_reference FROM commercial_price_eligibility_events
+        WHERE organization_id=$1 AND channel=$2 AND effective_from<=(clock_timestamp() AT TIME ZONE 'Asia/Tokyo')::date ORDER BY effective_from DESC,revision DESC LIMIT 1`,[c.organizationId,rules.channel])).rows[0]:null;
       requireValue(!special||eligibility?.state==='approved','ELIGIBILITY_NOT_APPROVED');
-      const price=previewCommercialMonthlyPrice(c.priceVersionId,c.seats,{unSpecialEligibilityApproved:special});
+      const price=previewCommercialMonthlyPrice(c.priceVersionId,c.seats,{rules:rules.rules,eligibilityRequired:special,unSpecialEligibilityApproved:special});
       requireValue(price.status==='CALCULATED','QUOTE_REQUIRED');
-      const rules=(await db.query(`SELECT rules FROM commercial_price_versions WHERE price_version_id=$1 AND effective_from<=(clock_timestamp() AT TIME ZONE 'Asia/Tokyo')::date`,[c.priceVersionId])).rows[0];
-      requireValue(rules&&canonicalSha256(rules.rules)===canonicalSha256(COMMERCIAL_PRICE_RULES[c.priceVersionId]),'PRICE_RULE_MISMATCH');
       const technical=(await db.query(`SELECT p.sender_limit,t.policy FROM plan_versions p JOIN commercial_technical_policy_versions t USING(plan_id,version)
         WHERE p.plan_id=$1 AND p.version=$2 AND t.effective_from<=(clock_timestamp() AT TIME ZONE 'Asia/Tokyo')::date`,[c.planId,c.planVersion])).rows[0];
       requireValue(technical&&Number(technical.sender_limit)===c.seats,'TECHNICAL_PLAN_MISMATCH');
       const plan=technical.policy as UsagePlan;validatePlan(plan);
       requireValue(plan.id===c.planId&&plan.version===c.planVersion,'TECHNICAL_PLAN_MISMATCH');
-      const order:Initial={organizationId:c.organizationId,orderId,bindingId,cod,provider:'subsc-pay',environment:'test',
+      if(this.environment==='live')requireValue(c.taxYen===Math.floor(price.monthlySubtotalYen/10),'LIVE_TAX_MISMATCH');
+      const order:Initial={organizationId:c.organizationId,orderId,bindingId,cod,provider:'subsc-pay',environment:this.environment,
         merchantId:this.testMerchantId,currency:'JPY',purpose:'initial_contract',recurringId:null,contractRevision:1,createdAt:now,expiresAt:c.expiresAt,
         subtotalYen:price.monthlySubtotalYen,taxYen:c.taxYen,totalYen:price.monthlySubtotalYen+c.taxYen,
-        priceVersionId:c.priceVersionId,contractedSenderSeats:c.seats,unSpecialEligibilityApproved:special,plan};
+        priceVersionId:c.priceVersionId,contractedSenderSeats:c.seats,unSpecialEligibilityApproved:special,salesChannelId:String(rules.channel_id),priceRules:rules.rules,eligibilityRequired:special,plan};
       validateAmount(order);initialOrder(order,c.email,now); // existing protocol validates price/capacity/email
       await db.query(`INSERT INTO commercial_prepaid_accounts(organization_id,binding_id,provider,environment,merchant_id,identity_approval_reference)
-        VALUES($1,$2,'subsc-pay','test',$3,$4)`,[c.organizationId,bindingId,this.testMerchantId,c.identityApprovalReference]);
+        VALUES($1,$2,'subsc-pay',$5,$3,$4)`,[c.organizationId,bindingId,this.testMerchantId,c.identityApprovalReference,this.environment]);
       await db.query(`INSERT INTO commercial_payment_orders(order_id,organization_id,provider,environment,merchant_id,purpose,cod,expected_order,approval_reference,eligibility_revision,eligibility_approval_reference)
-        VALUES($1,$2,'subsc-pay','test',$3,'initial_contract',$4,$5,$6,$7,$8)`,[orderId,c.organizationId,this.testMerchantId,cod,order,c.paymentApprovalReference,special?eligibility!.revision:null,special?eligibility!.approval_reference:null]);
+        VALUES($1,$2,'subsc-pay',$9,$3,'initial_contract',$4,$5,$6,$7,$8)`,[orderId,c.organizationId,this.testMerchantId,cod,order,c.paymentApprovalReference,special?eligibility!.revision:null,special?eligibility!.approval_reference:null,this.environment]);
       await db.query(`INSERT INTO commercial_admin_operations(operation_id,organization_id,kind,canonical_sha256,actor_issuer,actor_subject,approval_reference)
         VALUES($1,$2,'identity_register',$3,$4,$5,$6)`,[c.operationId,c.organizationId,commandHash,actor.issuer,actor.subject,c.identityApprovalReference]);
       await db.query('INSERT INTO commercial_signup_approvals(organization_id,order_id,operation_id,terms_version,terms_text,terms_sha256) VALUES($1,$2,$3,$4,$5,$6)',[c.organizationId,orderId,c.operationId,c.termsVersion,c.termsText,c.termsSha256]);
@@ -106,9 +110,10 @@ export class StaffSignupCandidate {
   }
 }
 
+function checkoutScope(order:Initial,liveMerchantId?:string):boolean {return liveMerchantId===undefined?order.environment==='test':/^\d{6}$/.test(liveMerchantId)&&order.environment==='live'&&order.merchantId===liveMerchantId;}
 type CheckoutRow={order_data:Initial;company_name:string;approved_email:string;terms_version:string;terms_text:string;terms_sha256:string;consented:boolean;attempted:boolean;committed:boolean};
 export class PgSignupCheckoutStore {
-  constructor(private readonly pool:UsageSqlPool){}
+  constructor(private readonly pool:UsageSqlPool,private readonly liveMerchantId?:string){}
   async load(p:SendPrincipal):Promise<CheckoutRow>{
     assertCustomerAdmin(p);
     const db=await this.pool.connect();
@@ -116,7 +121,7 @@ export class PgSignupCheckoutStore {
       const r=await db.query('SELECT * FROM commercial_signup_view($1,$2)',[p.organization.id,p.user.id]);
       if(r.rows.length!==1)throw new AuthorizationDenied();
       const v=r.rows[0] as unknown as CheckoutRow;
-      if(v.order_data.organizationId!==p.organization.id||v.approved_email!==p.email||v.order_data.purpose!=='initial_contract'||v.order_data.environment!=='test')throw new AuthorizationDenied();
+      if(v.order_data.organizationId!==p.organization.id||v.approved_email!==p.email||v.order_data.purpose!=='initial_contract'||!checkoutScope(v.order_data,this.liveMerchantId))throw new AuthorizationDenied();
       requireValue(hashText(v.terms_text)===v.terms_sha256,'TERMS_HASH_MISMATCH');
       return v;
     }finally{db.release();}
@@ -132,12 +137,12 @@ type CheckoutStore=Pick<PgSignupCheckoutStore,'load'|'accept'>;
 export class SignupCheckoutCandidate {
   constructor(private readonly store:CheckoutStore,
     private readonly capture:Pick<SubscPayInitialCaptureCandidate,'capture'>,
-    private readonly verified:Pick<SubscPayVerifiedResultCandidate,'apply'>,
-    private readonly now:()=>number=Date.now){}
+    private readonly verified:Pick<SubscPayVerifiedResultCandidate,'apply'>|null,
+    private readonly now:()=>number=Date.now,private readonly liveMerchantId?:string){}
   private async context(p:SendPrincipal){
     assertCustomerAdmin(p);
     const v=await this.store.load(p),o=v.order_data;
-    if(o.organizationId!==p.organization.id||v.approved_email!==p.email||o.environment!=='test'||o.purpose!=='initial_contract')throw new AuthorizationDenied();
+    if(o.organizationId!==p.organization.id||v.approved_email!==p.email||!checkoutScope(o,this.liveMerchantId)||o.purpose!=='initial_contract')throw new AuthorizationDenied();
     return v;
   }
   async view(p:SendPrincipal){
@@ -161,7 +166,7 @@ export class SignupCheckoutCandidate {
     // ACK isn't a successful sale. Only the preexisting independent verification
     // and Phase 5-B transaction may report COMMITTED. Never re-send on HOLD.
     const result=await this.capture.capture(key,v.approved_email,token,true);
-    if(result.status!=='CAPTURE_ACK')return {status:'HOLD'};
+    if(result.status!=='CAPTURE_ACK'||o.environment==='live'||!this.verified)return {status:'HOLD'};
     const done=await this.verified.apply(key,result.gid);
     return {status:done.status==='COMMITTED'||done.status==='ALREADY_COMMITTED'||done.status==='RECONCILED_COMMITTED'?'COMMITTED':'HOLD'};
   }

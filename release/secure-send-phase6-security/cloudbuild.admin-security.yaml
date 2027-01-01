@@ -1,0 +1,19 @@
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --platform=linux/amd64
+      - --build-arg=SOURCE_REVISION=${_SOURCE_REVISION}
+      - --target=runtime
+      - -f
+      - release/secure-send-phase6-security/Dockerfile.admin-security
+      - -t
+      - asia-northeast1-docker.pkg.dev/atlib-secure-send-stg/secure-send-stg/secure-send-admin:phase6-admin-security-20261224
+      - .
+images:
+  - asia-northeast1-docker.pkg.dev/atlib-secure-send-stg/secure-send-stg/secure-send-admin:phase6-admin-security-20261224
+options:
+  logging: CLOUD_LOGGING_ONLY
+timeout: 1800s
+substitutions:
+  _SOURCE_REVISION: local-review-only

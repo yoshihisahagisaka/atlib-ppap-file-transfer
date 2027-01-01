@@ -35,15 +35,18 @@ window.installSignupBridge = function(approvedAuthorization, handoff, showStatus
     if (!ready()) {finish('STOP: SDK_UNAVAILABLE'); return;}
     phase = 'TOKEN_PENDING'; button.disabled = true; clearToken();
     status('TOKEN_PENDING');
-    // Fixture timeout is NOT a production authentication deadline.
-    timer = window.setTimeout(() => finish('STOP: MOCK_FLOW_TIMEOUT'), 120000);
+    // Fixture timeout unchanged. Private value is provided only from approved server policy.
+    const privateTimeout=document.body?.dataset?.phase6FlowTimeoutMs;
+    const timeout=privateTimeout===undefined?120000:Number(privateTimeout);
+    if(!Number.isSafeInteger(timeout)||timeout<1||timeout>2147483647){finish('STOP: SDK_POLICY_INVALID');return;}
+    timer = window.setTimeout(() => finish(privateTimeout===undefined?'STOP: MOCK_FLOW_TIMEOUT':'STOP: FLOW_TIMEOUT'), timeout);
     try {
       getSDK().CardInfo({aid:order.aid}, resultCode => {
         if (closed || phase !== 'TOKEN_PENDING') {clearToken(); return;}
         if (resultCode !== 'Success') {finish('STOP: TOKEN_CALLBACK_FAILURE'); return;}
         // Official SDK writes the token to #tkn before calling back.
         const tkn = el('tkn').value;
-        if (typeof tkn !== 'string' || !tkn || tkn.trim() !== tkn || /\s/.test(tkn)) {
+        if (typeof tkn !== 'string' || !tkn || tkn.length>4096 || /[^\x21-\x7e]/.test(tkn)) {
           finish('STOP: TOKEN_MISSING_OR_INVALID'); return;
         }
         const adapter = get3DS();
