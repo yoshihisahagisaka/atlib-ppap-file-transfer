@@ -33,7 +33,7 @@ RUN npm ci --omit=dev \
     && rm -rf /var/lib/apt/lists/* /root/.npm /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 RUN set -eu; \
     inventory="$(dpkg-query -W -f='${db:Status-Abbrev}\t${binary:Package}\t${source:Package}\n')"; \
-    packages="$(printf '%s\n' "$inventory" | awk '$1 == "ii" && $3 ~ /^(glib2[.]0|krb5|openssl|xorg-server|shadow)$/ {print $2}')"; \
+    packages="$(printf '%s\n' "$inventory" | awk '$1 == "ii" && $3 ~ /^(glibc|glib2[.]0|krb5|openssl|xorg-server|shadow)$/ {print $2}')"; \
     test -n "$packages"; \
     apt-get update; \
     apt-get install -y --only-upgrade --no-install-recommends $packages; \
@@ -41,6 +41,7 @@ RUN set -eu; \
     for package in $packages; do \
       source="$(dpkg-query -W -f='${source:Package}' "$package")"; \
       case "$source" in \
+        glibc) floor='2.41-12+deb13u6';;
         glib2.0) floor='2.84.4-3~deb13u5';; \
         krb5) floor='1.21.3-5+deb13u2';; \
         openssl) floor='3.5.10-1~deb13u1';; \
