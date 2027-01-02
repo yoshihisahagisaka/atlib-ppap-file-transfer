@@ -63,6 +63,24 @@ test('worker discovers committed orders and reserves automatically without staff
  assert.deepEqual(await w.reserve(work.reserve[0]),{status:'RESERVED',receiptId:id});
  assert.deepEqual(calls,['discover','fixture-order']);
 });
+test('live job requires an organization and scopes every discovery without global fallback',async()=>{
+ const calls=[];const p=pool(async(q,args)=>{
+  calls.push(q);
+  assert.equal(q,'SELECT public.commercial_receipt_work_scoped($1,$2) AS value');
+  assert.deepEqual(args,[1,org]);
+  return [{value:{reserve:[],render:[],deliver:[]}}];
+ });
+ const render=async()=>{throw Error('unexpected render');},mailer={sendCommercialReceipt:async()=>{throw Error('unexpected SMTP');}};
+ await assert.rejects(new CommercialReceiptWorker(p,render,mailer,'live').runOnce(1),/RECEIPT_SCOPE_REQUIRED/);
+ assert.throws(()=>new CommercialReceiptWorker(p,render,mailer,'test',org),/RECEIPT_SCOPE_MISMATCH/);
+ assert.throws(()=>new CommercialReceiptWorker(p,render,mailer,'live','invalid'));
+ assert.equal(calls.length,0);
+ const w=new CommercialReceiptWorker(p,render,mailer,'live',org);
+ assert.deepEqual(await w.runOnce(1),{reserved:[],issued:[],delivered:[]});
+ assert.equal(calls.length,3);
+ const unavailable=pool(async()=>{throw Error('scoped function missing');});
+ await assert.rejects(new CommercialReceiptWorker(unavailable,render,mailer,'live',org).runOnce(1),/scoped function missing/);
+});
 test('worker saves original once, no payment or SMTP in issue; repeats do not render',async()=>{
  let pending=true,renders=0;const p=pool(async(q,args)=>{
  if(q.includes('render_input'))return [{value:pending?input:null}];
