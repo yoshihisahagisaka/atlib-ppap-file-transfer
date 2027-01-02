@@ -11,6 +11,7 @@ export function privateManagementEnabled(value:string|undefined,config:Config,ha
   return true;
 }
 const readFunctions=['public.commercial_customer_contract_view(uuid,uuid)',
+  'public.commercial_customer_contract_change_context(uuid,uuid)',
   'public.commercial_customer_payment_history(uuid,uuid,integer,integer)',
   'public.commercial_customer_invite_list(uuid,uuid,integer,integer)'];
 const writeFunctions=['public.commercial_customer_change_role(uuid,uuid,uuid,text,text,text)',
