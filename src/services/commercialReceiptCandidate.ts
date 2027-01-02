@@ -44,12 +44,19 @@ export class StaffReceiptCandidate{
 }
 /** Existing explicit-job pattern; no background scheduler or actual SMTP started. */
 export class CommercialReceiptWorker{
- constructor(private readonly pool:UsageSqlPool,private readonly render:(v:ReceiptRenderInput)=>Promise<Buffer>,private readonly mailer:ReceiptMailer,private readonly environment:'test'|'live'='test'){}
+ constructor(private readonly pool:UsageSqlPool,private readonly render:(v:ReceiptRenderInput)=>Promise<Buffer>,private readonly mailer:ReceiptMailer,private readonly environment:'test'|'live'='test',private readonly organizationId?:string){
+  if(organizationId!==undefined){
+   if(environment!=='live')throw Error('RECEIPT_SCOPE_MISMATCH');
+   receiptIdSchema.parse(organizationId);
+  }
+ }
  private call(testSql:string,liveSql:string,args:unknown[]){return {sql:this.environment==='test'?testSql:liveSql,args:this.environment==='test'?args:[...args,'live']};}
  private value(testSql:string,liveSql:string,args:unknown[]){const c=this.call(testSql,liveSql,args);return value(this.pool,c.sql,c.args);}
  private rows(testSql:string,liveSql:string,args:unknown[]){const c=this.call(testSql,liveSql,args);return rows(this.pool,c.sql,c.args);}
  async discover(limit:number){
   if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('INVALID_RECEIPT_BATCH');
+  if(this.organizationId!==undefined)
+   return jobIds.parse(await value(this.pool,'SELECT public.commercial_receipt_work_scoped($1,$2) AS value',[limit,this.organizationId]));
   return jobIds.parse(await this.value('SELECT commercial_receipt_work($1) AS value','SELECT commercial_receipt_work($1,$2) AS value',[limit]));
  }
  async reserve(orderId:string){
@@ -57,6 +64,7 @@ export class CommercialReceiptWorker{
  }
  /** Single explicit authenticated job invocation; no automatic trigger or retry. */
  async runOnce(limit:number){
+  if(this.environment==='live'&&this.organizationId===undefined)throw Error('RECEIPT_SCOPE_REQUIRED');
   const reservedResults=[]; const issued=[]; const delivered=[];
   for(const order of (await this.discover(limit)).reserve)reservedResults.push({orderId:order,...await this.reserve(order)});
   for(const id of (await this.discover(limit)).render)issued.push(await this.issue(id));
