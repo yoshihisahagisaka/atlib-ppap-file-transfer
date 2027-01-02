@@ -8,7 +8,7 @@ async function main():Promise<void>{
   if(process.env.APP_MODE!=='commercial-receipt-job'||!phase6PrivateEnabled()||
      process.env.SECURE_SEND_PHASE6_RECEIPT_EXECUTION!=='enabled')
       throw Error('PHASE6_RECEIPT_JOB_DISABLED');
-  phase6PrivateOrganization(); // Owner independently scopes all pending live work to this organization before run.
+  const organizationId=phase6PrivateOrganization();
   const recipients=phase6ReceiptRecipients();
   if(phase6Required('SMTP_HOST')!=='smtp.gmail.com'||phase6Required('SMTP_PORT')!=='587')
     throw Error('PHASE6_SMTP_CONFIG');
@@ -22,7 +22,7 @@ async function main():Promise<void>{
           throw Error('PHASE6_RECEIPT_RECIPIENT_NOT_APPROVED');
         await mail.sendCommercialReceipt(to,id,pdf,'live');
       }
-    },'live');
+    },'live',organizationId);
     const result=await worker.runOnce(1);
     // Only counts/states, not IDs, provider facts, raw errors or recipients.
     console.log(JSON.stringify({reserved:result.reserved.map(x=>x.status),
