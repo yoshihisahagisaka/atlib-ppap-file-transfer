@@ -110,6 +110,7 @@ test('private management startup: default off, exact target and role, required r
  const r=metadata('send_runtime'),w=metadata('commercial_customer_admin_writer');
  await assertPrivateManagementDatabase(r,w);
  assert.equal(queries.length,2);assert.ok(queries.every(q=>/^SELECT/.test(q.sql)));
+ assert.ok(queries[0].params[0].includes('public.commercial_customer_contract_change_context(uuid,uuid)'));
  assert.deepEqual(queries[0].params[0],queries[1].params[1]);
  await assert.rejects(assertPrivateManagementDatabase(r,r),/POOL_SEPARATION/);
  await assert.rejects(assertPrivateManagementDatabase(r,metadata('commercial_customer_admin_writer',{separated:false})),/DB_CAPABILITIES/);
