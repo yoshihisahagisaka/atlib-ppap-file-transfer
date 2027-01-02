@@ -24,7 +24,7 @@
     cell(row,p.issuedDate);cell(row,labels[p.purpose]||'不明');cell(row,Number(p.totalYen).toLocaleString('ja-JP')+'円');cell(row,states[p.delivery]||'未確認');
     const dest=cell(row,'');const link=document.createElement('a');link.textContent='PDF取得';link.href='/api/customer-receipts/'+p.receiptId+'/pdf';dest.append(link);
     if(p.delivery==='accepted')button(dest,'請求先に再送',async()=>{
-     if(busy||!window.confirm('発行済みの同じテストPDFを承認済み請求先に再送予約しますか？'))return;
+     if(busy||!window.confirm('発行済みの同じPDFを承認済み請求先に再送予約しますか？'))return;
      setBusy(true);status.textContent='処理中…';
      try{const v=await api('/'+p.receiptId+'/resend',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({operationId:crypto.randomUUID()})});
       if(v.status!=='QUEUED'&&v.status!=='ALREADY_QUEUED')throw Error('RESEND_HOLD');
@@ -34,7 +34,7 @@
     });
     root.append(row);
    }
-   next=v.nextOffset;status.textContent=v.receipts.length?'':'発行済みのテスト帳票はありません。';
+   next=v.nextOffset;status.textContent=v.receipts.length?'':'発行済みの帳票はありません。';
   }catch{root.replaceChildren();status.textContent='帳票の取得に失敗しました。';}
   finally{setBusy(false);}
  }
